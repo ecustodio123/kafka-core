@@ -3,7 +3,8 @@ import type { Product } from '../types/database.ts'
 
 export type ProductCreationInput = {
   name: string
-  description: string
+  description: string | null
+  long_description: string | null
   price: number
   discount_active: boolean
   discount_price: number | null

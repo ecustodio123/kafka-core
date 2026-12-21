@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { clearProductDrafts, productDrafts } from '../src/features/products/productDraft.ts'
 
-const form = { name: 'BORRADOR', description: 'Descripcion', price: '20.00', discount_active: false,
+const form = { name: 'BORRADOR', description: 'Descripcion', long_description: 'Detalles', price: '20.00', discount_active: false,
   discount_price: '', visual_rating: '5', category_id: '', available: true }
 function storage() {
   const map = new Map()
@@ -56,4 +56,17 @@ test('corrupt or incomplete drafts are never restored', () => {
   drafts.save(input(), null)
   s.setItem('kafka.product-draft.user.1.create', '{')
   assert.equal(drafts.latest(), null)
+})
+
+test('edit drafts restore full length Unicode text and upgrade legacy forms', () => {
+  const s = storage(); const drafts = productDrafts(s, 'user', 1)
+  const full = { ...form, long_description: '😀'.repeat(10000) }
+  const saved = drafts.save({ ...input(7), form: full, baseline: full }, null)
+  assert.deepEqual(drafts.load(7), saved)
+  const legacy = JSON.parse(JSON.stringify(saved))
+  delete legacy.form.long_description
+  delete legacy.baseline.long_description
+  s.setItem('kafka.product-draft.user.1.edit.7', JSON.stringify(legacy))
+  assert.equal(drafts.load(7).form.long_description, '')
+  assert.equal(drafts.load(7).baseline.long_description, '')
 })

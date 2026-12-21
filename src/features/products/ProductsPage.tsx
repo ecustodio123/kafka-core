@@ -37,7 +37,7 @@ import {
 } from '../../services/products'
 import type { Category, Product, Store } from '../../types/database'
 import { createProductCreationCoordinator } from '../../services/productCreation'
-import { parseProductForm, productFormFromProduct, type ProductFormState as FormState } from './productForm'
+import { descriptionLimits, parseProductForm, productFormFromProduct, type ProductFormState as FormState } from './productForm'
 import { productDrafts, sameDraftForm, type ProductDraft } from './productDraft'
 
 type Notice = {
@@ -48,6 +48,7 @@ type Notice = {
 const emptyForm: FormState = {
   name: '',
   description: '',
+  long_description: '',
   price: '',
   discount_active: false,
   discount_price: '',
@@ -209,7 +210,6 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
       if (recovered) {
         replaceProduct(recovered)
         openEditForm(recovered, true)
-        setNotice({ type: 'success', message: 'Producto recuperado. Puedes continuar editandolo.' })
         return
       }
       if (!openDraft(null, emptyForm)) return
@@ -241,6 +241,10 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
       setNotice({ type: 'error', message: getErrorMessage(caughtError) })
       return
     }
+    if ([product.description, product.long_description].some(value => value !== null && typeof value !== 'string')) {
+      setNotice({ type: 'error', message: 'No se cargaron ambas descripciones. Recarga el listado antes de editar el producto.' })
+      return
+    }
     const nextForm = productFormFromProduct(product)
     try { if (!openDraft(product, nextForm)) return } catch {
       setNotice({ type: 'error', message: 'No se pudo abrir el borrador local. Revisa el almacenamiento del navegador.' })
@@ -252,6 +256,7 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
       storeId: store.id, ownerId: store.owner_user_id, productId: product.id,
       input: normalized.value,
     } : null
+    if (recovering) setNotice({ type: 'success', message: 'Producto recuperado. Puedes continuar editandolo.' })
     setEditingProduct(product)
     setImageFile(null)
     setPreparedImage(null)
@@ -396,14 +401,15 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
         throw new Error('Hay una imagen pendiente. Usa Reintentar imagen antes de guardar otros cambios.')
       }
       const confirmed = confirmedSave.current
-      const sameConfirmedInput = editingProduct && confirmed
+      const baseline = editingProduct && confirmed
         && confirmed.storeId === store.id && confirmed.ownerId === store.owner_user_id
         && confirmed.productId === editingProduct.id
-        && (Object.keys(parsedInput.value) as (keyof ProductFormInput)[])
-          .every((key) => parsedInput.value[key] === confirmed.input[key])
+        ? confirmed.input : null
+      const sameConfirmedInput = editingProduct && baseline && (Object.keys(parsedInput.value) as (keyof ProductFormInput)[])
+        .every((key) => parsedInput.value[key] === baseline[key])
       phase = 'product'
       let savedProduct = sameConfirmedInput ? editingProduct : editingProduct
-        ? await updateProduct(store.id, editingProduct.id, parsedInput.value)
+        ? await updateProduct(store.id, editingProduct.id, parsedInput.value, baseline)
         : await creation.create(parsedInput.value)
       if (!sameConfirmedInput) {
         confirmedSave.current = {
@@ -736,73 +742,64 @@ function ProductForm({
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[1fr_180px]">
-        <Field label="Nombre" htmlFor="product-name">
-          <input
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
-            id="product-name"
-            maxLength={120}
-            onChange={(event) =>
-              setForm((current) => ({ ...current, name: event.target.value }))
-            }
-            placeholder="Royal Canin Adult"
-            value={form.name}
-          />
-        </Field>
+        <div className="grid min-w-0 gap-4 sm:grid-cols-[1fr_140px] lg:col-span-2 lg:grid-cols-[2fr_140px_1fr]">
+          <Field label="Nombre" htmlFor="product-name">
+            <input
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
+              id="product-name"
+              maxLength={120}
+              onChange={(event) =>
+                setForm((current) => ({ ...current, name: event.target.value }))
+              }
+              placeholder="Royal Canin Adult"
+              value={form.name}
+            />
+          </Field>
 
-        <Field label="Precio" htmlFor="product-price">
-          <input
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
-            id="product-price"
-            min="0"
-            onChange={(event) =>
-              setForm((current) => ({ ...current, price: event.target.value }))
-            }
-            placeholder="120.00"
-            step="0.01"
-            type="number"
-            value={form.price}
-          />
-        </Field>
+          <Field label="Precio" htmlFor="product-price">
+            <input
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
+              id="product-price"
+              min="0"
+              onChange={(event) =>
+                setForm((current) => ({ ...current, price: event.target.value }))
+              }
+              placeholder="120.00"
+              step="0.01"
+              type="number"
+              value={form.price}
+            />
+          </Field>
 
-        <Field label="Descripcion" htmlFor="product-description">
-          <textarea
-            className="min-h-24 w-full resize-y rounded-md border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
-            id="product-description"
-            maxLength={500}
-            onChange={(event) =>
-              setForm((current) => ({
-                ...current,
-                description: event.target.value,
-              }))
-            }
-            placeholder="Descripcion breve para el catalogo publico."
-            value={form.description}
-          />
-        </Field>
+          <Field label="Categoria" htmlFor="product-category">
+            <select
+              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
+              id="product-category"
+              onChange={(event) =>
+                setForm((current) => ({
+                  ...current,
+                  category_id: event.target.value,
+                }))
+              }
+              value={form.category_id}
+            >
+              <option value="">Sin categoria</option>
+              {getSelectableCategories(categories, editingProduct).map(
+                (category) => (
+                  <option key={category.id} value={category.id}>
+                    {category.name}
+                    {category.active ? '' : ' (inactiva)'}
+                  </option>
+                ),
+              )}
+            </select>
+          </Field>
+        </div>
 
-        <Field label="Categoria" htmlFor="product-category">
-          <select
-            className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
-            id="product-category"
-            onChange={(event) =>
-              setForm((current) => ({
-                ...current,
-                category_id: event.target.value,
-              }))
-            }
-            value={form.category_id}
-          >
-            <option value="">Sin categoria</option>
-            {getSelectableCategories(categories, editingProduct).map(
-              (category) => (
-                <option key={category.id} value={category.id}>
-                  {category.name}
-                  {category.active ? '' : ' (inactiva)'}
-                </option>
-              ),
-            )}
-          </select>
-        </Field>
+        <div className="grid min-w-0 gap-4 lg:col-span-2">
+          <DescriptionField field="description" value={form.description} setForm={setForm} />
+          <DescriptionField field="long_description" value={form.long_description} setForm={setForm} />
+        </div>
 
         <DiscountFields form={form} setForm={setForm} />
 
@@ -926,6 +923,51 @@ function ProductForm({
       </div>
       </fieldset>
     </form>
+  )
+}
+
+function DescriptionField({ field, value, setForm }: {
+  field: keyof typeof descriptionLimits
+  value: string
+  setForm: Dispatch<SetStateAction<FormState>>
+}) {
+  const detailed = field === 'long_description'
+  const id = detailed ? 'product-long-description' : 'product-description'
+  const limit = descriptionLimits[field]
+  // Count Unicode code points like PostgreSQL, including emoji as a single character.
+  const count = [...value].length
+  const exceeded = count > limit
+  const maximum = detailed ? '10 000' : '500'
+
+  return (
+    <div className="min-w-0">
+      <Field label={detailed ? 'Descripción detallada' : 'Descripción corta'} htmlFor={id}>
+        <textarea
+          id={id}
+          className={`block w-full resize-y rounded-md border px-3 py-2 text-sm outline-none transition focus:ring-2 ${detailed ? 'min-h-28 max-h-96 max-sm:h-36' : 'min-h-16 max-h-52'} ${exceeded ? 'border-red-500 focus:ring-red-100' : 'border-slate-300 focus:border-slate-900 focus:ring-slate-200'}`}
+          rows={detailed ? 8 : 3}
+          aria-invalid={exceeded}
+          aria-describedby={`${id}-help ${id}-count${exceeded ? ` ${id}-error` : ''}`}
+          placeholder={detailed
+            ? 'Describe las características, beneficios, materiales, instrucciones de uso y demás detalles del producto.'
+            : 'Resume las características principales de tu producto.'}
+          value={value}
+          onChange={event => {
+            const text = event.target.value
+            setForm(current => ({ ...current, [field]: text }))
+          }}
+        />
+      </Field>
+      <div className="mt-1.5 flex items-start justify-between gap-3 text-xs text-slate-500">
+        <p id={`${id}-help`}>{detailed
+          ? 'Se mostrará en la pantalla de detalle del producto, con la opción de Ver más y Ver menos.'
+          : 'Se mostrará en las tarjetas del catálogo y en los resultados de búsqueda.'}</p>
+        <span id={`${id}-count`} className={`shrink-0 tabular-nums ${exceeded ? 'text-red-700' : ''}`}>{count} / {maximum}</span>
+      </div>
+      {exceeded && <p id={`${id}-error`} role="alert" className="mt-1 text-xs text-red-700">
+        Reduce el texto a un máximo de {maximum} caracteres.
+      </p>}
+    </div>
   )
 }
 

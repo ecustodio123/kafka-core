@@ -3,6 +3,7 @@ export type Product = {
   store_id: number
   name: string
   description: string | null
+  long_description: string | null
   price: number
   discount_active: boolean
   discount_price: number | null
@@ -18,6 +19,7 @@ export type ProductInsert = {
   store_id: number
   name: string
   description?: string | null
+  long_description?: string | null
   price: number
   discount_active?: boolean
   discount_price?: number | null
@@ -33,6 +35,7 @@ export type ProductUpdate = Partial<
     Product,
     | 'name'
     | 'description'
+    | 'long_description'
     | 'price'
     | 'discount_active'
     | 'discount_price'
@@ -173,7 +176,8 @@ export type Database = {
           p_operation_id: string
           p_input: {
             name: string
-            description: string
+            description: string | null
+            long_description?: string | null
             price: number
             discount_active: boolean
             discount_price: number | null

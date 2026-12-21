@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { Product } from '../../src/types/database'
 
-const original = { id: 7, store_id: 1, name: 'LOCAL PRODUCT', description: '', price: 20,
+const original = { id: 7, store_id: 1, name: 'LOCAL PRODUCT', description: '', long_description: null, price: 20,
   discount_active: false, discount_price: null, visual_rating: 5, category_id: null,
   image_path: '1/7/image.webp', available: true, active: true, created_at: '2026-10-17T00:00:00Z' } satisfies Product
 const smallWebp = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64')
@@ -36,10 +36,15 @@ async function harness(page: Page, initial: Partial<Product> = {}, catalogSize =
     if (url.pathname === '/rest/v1/rpc/create_product_idempotent') {
       calls.create++
       const body = request.postDataJSON()
+      expect(body.p_input).toHaveProperty('description')
+      expect(body.p_input).toHaveProperty('long_description')
       db.product = { ...original, ...body.p_input, id: 8, image_path: null }
       return respond({ status: 'found', product: db.product, replayed: false })
     }
     if (url.pathname === '/rest/v1/products') {
+      // The category counter only selects category_id, without loading product forms.
+      const columns = url.searchParams.get('select')
+      if (columns !== 'category_id') expect(columns).toContain('long_description')
       if (request.method() === 'GET') {
         if (url.searchParams.has('id')) calls.productReads++
         return respond(url.searchParams.has('id') ? [db.product] : Array.from({ length: catalogSize }, (_, index) =>
@@ -100,14 +105,14 @@ test('create draft survives reload, asks to reselect image and clears after succ
   const f = await harness(page)
   await page.getByRole('button', { name: 'Nuevo producto', exact: true }).click()
   await page.getByLabel('Nombre', { exact: true }).fill('MOBILE DRAFT')
-  await page.getByLabel('Descripcion', { exact: true }).fill('Texto antes de abrir la galeria')
+  await page.getByRole('textbox', { name: 'Descripción corta', exact: true }).fill('Texto antes de abrir la galeria')
   await page.getByLabel('Precio', { exact: true }).fill('25.50')
   await page.locator('#product-image').setInputFiles({ name: 'mobile.png', mimeType: 'image/png', buffer: await png(page) })
   await expect(page.getByRole('button', { name: 'Guardar', exact: true })).toBeEnabled()
   await page.reload()
   await page.getByRole('button', { name: 'Recuperar borrador', exact: true }).click()
   await expect(page.getByLabel('Nombre', { exact: true })).toHaveValue('MOBILE DRAFT')
-  await expect(page.getByRole('textbox', { name: 'Descripcion', exact: true })).toHaveValue('Texto antes de abrir la galeria')
+  await expect(page.getByRole('textbox', { name: 'Descripción corta', exact: true })).toHaveValue('Texto antes de abrir la galeria')
   await expect(page.getByLabel('Precio', { exact: true })).toHaveValue('25.50')
   await expect(page.getByText(/Selecciona nuevamente la imagen pendiente/)).toBeVisible()
   expect(f.calls.create + f.calls.metadata + f.calls.upload).toBe(0)
@@ -733,7 +738,7 @@ test('equivalent normalized form preserves stored NULLs and does not write metad
   const f = await harness(page, { description: null, visual_rating: null })
   await page.getByRole('button', { name: 'Editar producto' }).click()
   await page.getByLabel('Nombre', { exact: true }).fill('  LOCAL PRODUCT  ')
-  await page.getByLabel('Descripcion', { exact: true }).fill('   ')
+  await page.getByRole('textbox', { name: 'Descripción corta', exact: true }).fill('   ')
   await page.getByLabel('Precio', { exact: true }).fill('20.00')
   await page.locator('#product-rating').fill('5.0')
   await page.locator('#product-image').setInputFiles({ name: 'valid.png', mimeType: 'image/png', buffer: await png(page) })
@@ -1115,3 +1120,77 @@ for (const kind of ['effect', 'persistent', 'reporter'] as const) {
     expect(f.calls.create + f.calls.metadata + f.calls.upload + f.calls.link).toBe(0)
   })
 }
+
+for (const width of [390, 1280]) {
+  test(`product descriptions at ${width}px persist through creation, reload, edit and removal`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    const f = await harness(page)
+    const category = '11111111-1111-4111-8111-111111111111'
+    await page.route('**/rest/v1/categories?*', route => route.fulfill({ json: [
+      { id: category, store_id: 1, name: 'Accesorios', active: true },
+    ] }))
+    await page.reload()
+    const short = page.getByRole('textbox', { name: 'Descripción corta', exact: true })
+    const detail = page.getByRole('textbox', { name: 'Descripción detallada', exact: true })
+    const save = page.getByRole('button', { name: 'Guardar', exact: true })
+    const edit = page.getByRole('button', { name: 'Editar producto' })
+    await page.getByRole('button', { name: 'Nuevo producto', exact: true }).click()
+    await page.locator('#product-category').selectOption(category)
+    await page.locator('#product-name').fill('Texto de prueba')
+    await page.locator('#product-price').fill('25')
+    await page.getByRole('checkbox', { name: 'Sin oferta' }).check()
+    await page.locator('#product-discount-price').fill('19.99')
+    const text = 'Diseño único 🧵\n\n• Algodón & lino\n• Lavar en frío'
+    await short.fill('😀'.repeat(501))
+    await detail.fill('x'.repeat(10001))
+    await expect(page.locator('#product-description-count')).toHaveText('501 / 500')
+    await expect(page.locator('#product-long-description-error')).toBeVisible()
+    await save.click()
+    expect(f.calls.create).toBe(0)
+    await short.fill('  Café ☕  ')
+    await detail.fill('  ' + text + '  ')
+    for (const field of [short, detail]) {
+      const box = (await field.boundingBox())!
+      expect(box.x).toBeGreaterThanOrEqual(0)
+      expect(box.x + box.width).toBeLessThanOrEqual(width)
+    }
+    await save.click()
+    await expect(page.getByText('Producto creado correctamente.')).toBeVisible()
+    expect(f.db.product).toMatchObject({ description: 'Café ☕', long_description: text, category_id: category, price: 25, discount_price: 19.99, discount_active: true })
+    await page.reload()
+    await edit.click()
+    await expect(detail).toHaveValue(text)
+    await expect(short).toHaveValue('Café ☕')
+    await detail.fill('Nuevo detalle')
+    await save.click()
+    await expect(page.getByText('Producto actualizado correctamente.')).toBeVisible()
+    expect(f.db.product).toMatchObject({ description: 'Café ☕', long_description: 'Nuevo detalle' })
+    await page.reload()
+    await edit.click()
+    await expect(detail).toHaveValue('Nuevo detalle')
+    await short.fill('')
+    await detail.fill('   ')
+    await save.click()
+    await expect(page.getByText('Producto actualizado correctamente.')).toBeVisible()
+    expect(f.db.product).toMatchObject({ description: null, long_description: null, category_id: category, price: 25, discount_price: 19.99 })
+    expect(f.calls.create).toBe(1)
+    expect(f.calls.external).toBe(0)
+  })
+}
+
+test('legacy product accepts detail alone, preserving rating and image', async ({ page }) => {
+  const f = await harness(page, { description: null, visual_rating: null })
+  await page.getByRole('button', { name: 'Editar producto' }).click()
+  await page.locator('#product-long-description').fill('Solo detalle')
+  await page.getByRole('button', { name: 'Guardar', exact: true }).click()
+  await expect(page.getByText('Producto actualizado correctamente.')).toBeVisible()
+  expect(f.db.product).toMatchObject({ description: null, long_description: 'Solo detalle', visual_rating: null, image_path: original.image_path })
+})
+
+test('an incomplete product response cannot overwrite descriptions', async ({ page }) => {
+  const f = await harness(page, { long_description: undefined })
+  await page.getByRole('button', { name: 'Editar producto' }).click()
+  await expect(page.getByText(/No se cargaron ambas descripciones/)).toBeVisible()
+  await expect(page.locator('#product-name')).toHaveCount(0)
+  expect(f.calls.metadata).toBe(0)
+})

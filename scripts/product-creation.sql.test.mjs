@@ -301,9 +301,9 @@ test('catalog creation: isolated PostgreSQL, no remote connection and no skipped
       assert.equal(Number(count()), before + 1);
       assert.equal(createCalls, 1);
     });
-    await t.test('actual page validator outputs are accepted by the real RPC', () => {
+    await t.test('legacy RPC fixture accepts the shared fields of the validated form', () => {
       const categoryId = query("select id from public.categories where store_id=1 limit 1;");
-      const form = { name: ' VALIDATED ', description: '', price: '100000001',
+      const form = { name: ' VALIDATED ', description: '', long_description: '', price: '100000001',
         discount_active: true, discount_price: '99999999.99', visual_rating: '4.55',
         category_id: categoryId, available: true };
       const cases = [form, { ...form, price: '1.001', discount_price: '0.29' },
@@ -311,7 +311,10 @@ test('catalog creation: isolated PostgreSQL, no remote connection and no skipped
       cases.forEach((candidate, index) => {
         const parsed = parseProductForm(candidate, [{ id: categoryId, store_id: 1 }], 1);
         assert.ok('value' in parsed);
-        const result = invoke(50 + index, parsed.value);
+        // This isolated fixture predates Commerce 0.4 and rejects unknown JSON keys.
+        const { long_description, ...legacyInput } = parsed.value;
+        assert.equal(long_description, null);
+        const result = invoke(50 + index, legacyInput);
         assert.equal(result.status, 'found');
         assert.equal(result.product.price, parsed.value.price);
         assert.equal(result.product.visual_rating, parsed.value.visual_rating);

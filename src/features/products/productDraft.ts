@@ -1,5 +1,5 @@
 import { productUuid } from '../../services/productCompatibility.ts'
-import type { ProductFormState } from './productForm.ts'
+import { descriptionLimits, type ProductFormState } from './productForm.ts'
 
 type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>
 export type ProductDraft = {
@@ -15,11 +15,15 @@ const fields = ['name', 'description', 'price', 'discount_price', 'visual_rating
 function validForm(value: unknown): value is ProductFormState {
   if (!value || typeof value !== 'object') return false
   const form = value as ProductFormState
-  return Object.keys(form).length === 8 && fields.every(field => typeof form[field] === 'string' && form[field].length <= 2000)
+  // Version 1 drafts predating Commerce 0.4 have no detailed description.
+  if (!Object.prototype.hasOwnProperty.call(form, 'long_description')) form.long_description = ''
+  return Object.keys(form).length === fields.length + 3
+    && typeof form.long_description === 'string' && form.long_description.length <= 2 * descriptionLimits.long_description
+    && fields.every(field => typeof form[field] === 'string' && form[field].length <= 2000)
     && typeof form.discount_active === 'boolean' && typeof form.available === 'boolean'
 }
 export function sameDraftForm(a: ProductFormState, b: ProductFormState) {
-  return [...fields, 'discount_active', 'available'].every(field => a[field as keyof ProductFormState] === b[field as keyof ProductFormState])
+  return [...fields, 'long_description', 'discount_active', 'available'].every(field => a[field as keyof ProductFormState] === b[field as keyof ProductFormState])
 }
 export function productDrafts(storage: DraftStorage, userId: string, storeId: number) {
   const scope = `${prefix}${userId}.${storeId}.`
@@ -27,7 +31,8 @@ export function productDrafts(storage: DraftStorage, userId: string, storeId: nu
   const latest = `${scope}latest`
   function load(productId: number | null): ProductDraft | null {
     const raw = storage.getItem(key(productId))
-    if (!raw || raw.length > 32768) return null
+    // Allow both baseline and edited text, including JSON escape sequences.
+    if (!raw || raw.length > 32768 + 2 * 6 * descriptionLimits.long_description) return null
     try {
       const d = JSON.parse(raw) as ProductDraft
       return d.version === 1 && d.userId === userId && d.storeId === storeId && d.productId === productId
@@ -43,6 +48,9 @@ export function productDrafts(storage: DraftStorage, userId: string, storeId: nu
       return id && /^[1-9][0-9]*$/.test(id) && Number.isSafeInteger(Number(id)) ? load(Number(id)) : null
     },
     save(draft: Omit<ProductDraft, 'version' | 'userId' | 'storeId' | 'revision'>, expected: ProductDraft | null): ProductDraft {
+      if (!validForm(draft.form) || (draft.baseline && !validForm(draft.baseline))) {
+        throw new Error('El texto supera el tamaño del borrador local.')
+      }
       const current = load(draft.productId)
       if ((current && current.revision !== expected?.revision) || (!current && expected)) {
         throw new Error('El borrador cambio o fue descartado. Reabre el formulario para recuperarlo.')

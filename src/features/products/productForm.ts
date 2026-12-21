@@ -1,9 +1,12 @@
 import type { Category, Product } from '../../types/database.ts'
 import type { ProductCreationInput } from '../../services/productCreation.ts'
 
+export const descriptionLimits = { description: 500, long_description: 10_000 } as const
+
 export type ProductFormState = {
   name: string
   description: string
+  long_description: string
   price: string
   discount_active: boolean
   discount_price: string
@@ -16,6 +19,7 @@ export function productFormFromProduct(product: Product): ProductFormState {
   return {
     name: product.name,
     description: product.description ?? '',
+    long_description: product.long_description ?? '',
     price: String(product.price),
     discount_active: product.discount_active,
     discount_price: product.discount_price === null ? '' : String(product.discount_price),
@@ -38,7 +42,8 @@ export function parseProductForm(
   storeId: number,
 ): { value: ProductCreationInput } | { error: string } {
   const name = form.name.trim()
-  const description = form.description.trim()
+  const description = form.description.trim() || null
+  const long_description = form.long_description.trim() || null
   const price = Number(form.price)
   const discountPrice = form.discount_price.trim() ? Number(form.discount_price) : null
   const visualRating = Number(form.visual_rating)
@@ -46,8 +51,11 @@ export function parseProductForm(
   if (!name || [...name].length > 120) {
     return { error: 'Ingresa un nombre de entre 1 y 120 caracteres.' }
   }
-  if ([...description].length > 500) {
-    return { error: 'La descripcion debe tener como maximo 500 caracteres.' }
+  if ([...form.description].length > descriptionLimits.description) {
+    return { error: 'La descripción corta admite hasta 500 caracteres.' }
+  }
+  if ([...form.long_description].length > descriptionLimits.long_description) {
+    return { error: 'La descripción detallada admite hasta 10 000 caracteres.' }
   }
   if (!form.price.trim() || !Number.isFinite(price) || price < 0) {
     return { error: 'Ingresa un precio valido mayor o igual a cero.' }
@@ -76,7 +84,7 @@ export function parseProductForm(
   }
   return {
     value: {
-      name, description, price, discount_active: form.discount_active,
+      name, description, long_description, price, discount_active: form.discount_active,
       discount_price: discountPrice,
       // Preserve the existing form's one-decimal normalization.
       visual_rating: Math.round(visualRating * 10) / 10,

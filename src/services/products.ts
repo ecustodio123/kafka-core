@@ -9,7 +9,7 @@ import { productCreationError, type ProductCreationInput, type ProductCreationRe
 import type { ImageLinkResult } from './productImageOperation'
 
 const PRODUCT_COLUMNS =
-  'id, store_id, name, description, price, discount_active, discount_price, visual_rating, image_path, category_id, available, active, created_at'
+  'id, store_id, name, description, long_description, price, discount_active, discount_price, visual_rating, image_path, category_id, available, active, created_at'
 
 export type ProductFormInput = ProductCreationInput
 
@@ -54,16 +54,25 @@ export async function updateProduct(
   storeId: Store['id'],
   productId: Product['id'],
   input: ProductFormInput,
+  baseline: ProductFormInput | null,
 ): Promise<Product> {
   const payload: ProductUpdate = {
     name: input.name,
-    description: input.description || null,
+    description: input.description,
+    long_description: input.long_description,
     price: input.price,
     discount_active: input.discount_active,
     discount_price: input.discount_price,
     visual_rating: input.visual_rating,
     category_id: input.category_id,
     available: input.available,
+  }
+
+  // Keep display defaults (e.g. NULL rating shown as 5) out of unrelated edits.
+  if (baseline) {
+    for (const key of ['name', 'price', 'discount_active', 'discount_price', 'visual_rating', 'category_id', 'available'] as const) {
+      if (input[key] === baseline[key]) delete payload[key]
+    }
   }
 
   const { data, error } = await getSupabaseClient()

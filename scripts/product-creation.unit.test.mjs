@@ -130,7 +130,7 @@ test('storage failure and invalid recovered tenant fail closed', async () => {
   assert.equal(s.map.size, 1);
 });
 
-const form = { name: ' LOCAL ', description: '', price: '20', discount_active: false,
+const form = { name: ' LOCAL ', description: '', long_description: '', price: '20', discount_active: false,
   discount_price: '', visual_rating: '5', category_id: '', available: true };
 
 test('form rejects empty or whitespace-only price but accepts an intentional zero', () => {
@@ -206,4 +206,47 @@ test('form enforces SQL name/description length limits before submitting', () =>
   assert.ok('error' in parseProductForm({ ...form, name: 'x'.repeat(121) }, [], 1));
   assert.ok('error' in parseProductForm({ ...form, description: 'x'.repeat(501) }, [], 1));
   assert.ok('value' in parseProductForm({ ...form, name: 'x'.repeat(120), description: 'x'.repeat(500) }, [], 1));
+});
+
+test('both optional descriptions round-trip independently as plain text', () => {
+  const detail = '• Café ☕\n\nMedidas <10 cm & más';
+  for (const description of [null, 'Corto']) {
+    for (const long_description of [null, detail]) {
+      const result = parseProductForm({ ...form, description: ' ' + (description ?? '') + ' ',
+        long_description: '\n' + (long_description ?? '') + '\n' }, [], 1);
+      assert.equal(result.value.description, description);
+      assert.equal(result.value.long_description, long_description);
+      const edit = productFormFromProduct({ ...product, ...result.value });
+      assert.equal(edit.description, description ?? '');
+      assert.equal(edit.long_description, long_description ?? '');
+      assert.deepEqual(parseProductForm(edit, [], 1), result);
+    }
+  }
+});
+
+test('Unicode limits match Postgres character counts', () => {
+  for (const [key, max] of [['description', 500], ['long_description', 10000]]) {
+    const value = '😀'.repeat(max);
+    assert.equal(parseProductForm({ ...form, [key]: value }, [], 1).value[key], value);
+    assert.ok('error' in parseProductForm({ ...form, [key]: value + 'ñ' }, [], 1));
+  }
+});
+
+test('lost response freezes detailed text, reuses one operation and creates only once', async () => {
+  const rows = new Map();
+  let calls = 0;
+  const c = coordinator(storage(), async (id, payload) => {
+    calls++;
+    if (!rows.has(id)) {
+      rows.set(id, { ...product, ...payload });
+      throw new Error('lost');
+    }
+    return { ...found, product: rows.get(id), replayed: true };
+  });
+  const request = { ...input, long_description: 'Uno\n\nDos' };
+  await assert.rejects(c.create(request), /lost/);
+  await assert.rejects(c.create({ ...request, long_description: null }), /mismos datos/);
+  assert.equal((await c.create(request)).long_description, request.long_description);
+  assert.equal(calls, 2);
+  assert.equal(rows.size, 1);
 });
