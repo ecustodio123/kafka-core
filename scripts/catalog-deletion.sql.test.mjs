@@ -342,6 +342,36 @@ test('catalog deletion: isolated real PostgreSQL, fail-closed ACLs, durable clea
       assert.equal(JSON.parse(sql(service + claim(jobFor(id)))).acquired, false)
       assert.equal(sql(`select retired_at is null from catalog_media.jobs where id='${jobFor(id)}';`), 't')
     })
+    await t.test('atomic gallery swap, reference protection, variant identity and store isolation', () => {
+      sql('drop table public.kafka_commerce_products;')
+      sql(read('migrations/202610100001_add_product_offers_rating.sql').slice(read('migrations/202610100001_add_product_offers_rating.sql').search(/create (or replace )?view public.kafka_commerce_products/i)))
+      sql(read('tests/product_options.local.sql'))
+      sql(read('product-options.sql'))
+      const id = product(), cover = `1/${id}/a.webp`, second = `1/${id}/b.webp`
+      sql(`update products set image_path='${cover}' where id=${id};`)
+      const call = (expected, paths, variants, user = owner) => `set role authenticated; set request.jwt.claim.sub='${user}';
+        select public.save_product_options(1,${id},'${JSON.stringify(expected)}',
+        '${JSON.stringify(paths.map(image_path => ({ image_path, color: null })))}',${variants ? q(JSON.stringify(variants)) : 'null'});`
+      const initial = { cover, images: [], variants: [] }
+      const row = { size: 'S', color: null, color_hex: null, available: false }
+      fails(call(initial,[second,cover],[row],other), /no rows|permission denied/)
+      fails(call(initial,[second,cover],[row,row]), /duplicate key/)
+      assert.equal(sql(`select image_path from products where id=${id}`),cover)
+      assert.equal(sql(call(initial,[second,cover],[row])), 't')
+      assert.equal(JSON.parse(sql(service + claim(jobFor(id)))).state, 'retained_shared')
+      const variant = { ...row, id: Number(sql('select id from product_variants')) }
+      const image = { id: Number(sql('select id from product_images')), position:0, color:null, image_path:cover }
+      const before = { cover:second, images:[image], variants:[variant] }
+      fails(call(initial,[],[]), /Gallery changed/)
+      sql(call(before,[second,cover],[{ ...variant, available:true }]))
+      assert.equal(sql(`select available from product_variants where id=${variant.id}`),'t')
+      sql('update store_features set variants_enabled=false;')
+      fails(call(before,[second],[]), /Variants unavailable/)
+      sql(call({ ...before, variants:null },[second],null))
+      assert.equal(sql('select count(*) from product_variants'),'1')
+      assert.equal(JSON.parse(sql(service + claim(jobFor(id)))).acquired,true)
+      fails(`insert into product_images(store_id,product_id,image_path) values(1,${id},'${cover}')`, /retired/)
+    })
   } finally {
     if (started) run('pg_ctl', ['-D', join(root, 'data'), '-m', 'fast', '-w', 'stop'])
     rmSync(root, { recursive: true, force: true })

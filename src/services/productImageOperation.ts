@@ -41,6 +41,16 @@ export function validImageOperation(value: unknown, ownerId: string, storeId: nu
     && parts[3] === `principal-${o.selectionId}.webp`
 }
 
+export function prepareImageOperation(ownerId: string, storeId: number, product: Product,
+  storeSlug: string, prepared: PreparedProductImage, expectedPath: string | null): ProductImageOperation {
+  return {
+    version: 1, ownerId, storeId, productId: product.id, selectionId: prepared.selectionId,
+    candidatePath: `${storeId}-${slugifyPathSegment(storeSlug)}/products/${product.id}-${slugifyPathSegment(product.name)}/principal-${prepared.selectionId}.webp`,
+    expectedPath, sha256: prepared.sha256, size: prepared.size, phase: 'prepared',
+    uploadAttempted: false, uploadConfirmed: false,
+  }
+}
+
 export function createProductImageCoordinator(
   ownerId: string, storeId: number, storage: MetadataStorage, io: ImageOperationIO,
   changed: (operation: ProductImageOperation) => void = () => {},
@@ -68,12 +78,7 @@ export function createProductImageCoordinator(
       if (busy || product.store_id !== storeId) throw new Error('No se puede iniciar esta imagen.')
       const old = load(product.id)
       if (old && old.phase !== 'linked') throw new Error('Hay una imagen pendiente. Reintenta o descarta ese cambio primero.')
-      const operation: ProductImageOperation = {
-        version: 1, ownerId, storeId, productId: product.id, selectionId: prepared.selectionId,
-        candidatePath: `${storeId}-${slugifyPathSegment(storeSlug)}/products/${product.id}-${slugifyPathSegment(product.name)}/principal-${prepared.selectionId}.webp`,
-        expectedPath, sha256: prepared.sha256, size: prepared.size, phase: 'prepared',
-        uploadAttempted: false, uploadConfirmed: false,
-      }
+      const operation = prepareImageOperation(ownerId, storeId, product, storeSlug, prepared, expectedPath)
       save(operation)
       return operation
     },

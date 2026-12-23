@@ -6,7 +6,7 @@ const stores = [
   { id: 2, name: 'Beta', slug: 'beta', owner_user_id: '22222222-2222-4222-8222-222222222222' },
   { id: 3, name: 'Legacy', slug: 'legacy', owner_user_id: owner },
 ]
-type Flags = { store_id: number; commerce_enabled: boolean; services_enabled: boolean; staff_enabled: boolean; publications_enabled: boolean }
+type Flags = { store_id: number; commerce_enabled: boolean; services_enabled: boolean; staff_enabled: boolean; publications_enabled: boolean; variants_enabled: boolean }
 async function setup(page: Page, role: string | null = 'admin') {
   const metadata = role === null ? {} : { global_role: role }
   await page.addInitScript(({ owner, metadata }) => {
@@ -15,7 +15,7 @@ async function setup(page: Page, role: string | null = 'admin') {
     localStorage.setItem('sb-127-auth-token', JSON.stringify({ access_token: token, refresh_token: 'local-test-only', token_type: 'bearer', expires_at: Math.floor(Date.now() / 1000) + 3600,
       user: { id: owner, email: 'owner@example.com', app_metadata: metadata, user_metadata: {}, aud: 'authenticated' } }))
   }, { owner, metadata })
-  const db = new Map<number, Flags>([[1, { store_id: 1, commerce_enabled: true, services_enabled: true, staff_enabled: false, publications_enabled: false }], [2, { store_id: 2, commerce_enabled: true, services_enabled: false, staff_enabled: false, publications_enabled: false }]])
+  const db = new Map<number, Flags>([[1, { store_id: 1, commerce_enabled: true, services_enabled: true, staff_enabled: false, publications_enabled: false, variants_enabled: false }], [2, { store_id: 2, commerce_enabled: true, services_enabled: false, staff_enabled: false, publications_enabled: false, variants_enabled: false }]])
   const calls = { writes: 0, products: [] as number[], categories: [] as number[], external: 0, featureReads: [] as number[] }
   const behavior = { failRead: false, failSave: false, conflict: false, delay: 0, productDelay: 0 }
   await page.route('**/*', async route => {
@@ -40,7 +40,7 @@ async function setup(page: Page, role: string | null = 'admin') {
       if (behavior.failSave) return route.fulfill({ status: 403, json: { message: 'local denial' } })
       if (req.method() === 'PATCH') {
         const row = db.get(id)!
-        for (const key of ['commerce_enabled', 'services_enabled', 'staff_enabled', 'publications_enabled'] as const) expect(url.searchParams.get(key)).toBe(`eq.${row[key]}`)
+        for (const key of ['commerce_enabled', 'services_enabled', 'staff_enabled', 'publications_enabled', 'variants_enabled'] as const) expect(url.searchParams.get(key)).toBe(`eq.${row[key]}`)
         if (behavior.conflict) return route.fulfill({ json: [] })
         const next = { ...row, ...req.postDataJSON() }; db.set(id, next)
         return route.fulfill({ json: [next] })
@@ -82,6 +82,7 @@ test('admin sees own stores and enabled modules; config is read-only', async ({ 
   await expect(page.getByRole('heading', { name: 'Servicios', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Modulos', exact: true }).click()
   await expect(page.getByLabel('Commerce', { exact: true })).toBeDisabled()
+  await expect(page.getByLabel('Tallas y colores')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Guardar cambios' })).toHaveCount(0)
   expect(calls.writes).toBe(0); expect(calls.external).toBe(0)
 })
@@ -113,21 +114,23 @@ test('super admin explicitly creates missing flags; no writes on opening', async
   await page.getByRole('button', { name: 'Crear configuracion' }).dblclick()
   await expect(page.getByText('Configuracion guardada.')).toBeVisible()
   expect(calls.writes).toBe(1)
-  expect(db.get(3)).toEqual({ store_id: 3, commerce_enabled: false, services_enabled: false, staff_enabled: false, publications_enabled: false })
+  expect(db.get(3)).toEqual({ store_id: 3, commerce_enabled: false, services_enabled: false, staff_enabled: false, publications_enabled: false, variants_enabled: false })
 })
 
 test('explicit save toggles flags and reports success', async ({ page }) => {
   const { calls, db } = await setup(page, 'super_admin')
   await page.getByLabel('Staff', { exact: true }).check()
+  await page.getByLabel('Tallas y colores').check()
   expect(calls.writes).toBe(0)
   await page.getByRole('button', { name: 'Guardar cambios' }).click()
   await expect(page.getByText('Configuracion guardada.')).toBeVisible()
+  expect(db.get(1)?.variants_enabled).toBe(true)
   expect(db.get(1)?.staff_enabled).toBe(true); expect(calls.writes).toBe(1)
 })
 
 test('disabled commerce blocks owner catalog without applying legacy fallback', async ({ page }) => {
   const { db } = await setup(page)
-  db.set(3, { store_id: 3, commerce_enabled: false, services_enabled: false, staff_enabled: false, publications_enabled: false })
+  db.set(3, { store_id: 3, commerce_enabled: false, services_enabled: false, staff_enabled: false, publications_enabled: false, variants_enabled: false })
   await page.getByLabel('Tienda', { exact: true }).selectOption('3')
   await expect(page.getByRole('heading', { name: 'Modulos de la tienda' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Productos', exact: true })).toHaveCount(0)
@@ -138,10 +141,14 @@ test('disabled commerce blocks owner catalog without applying legacy fallback', 
 test('store switch clears existing product form and scopes subsequent category reads', async ({ page }) => {
   const { calls } = await setup(page)
   await page.getByRole('button', { name: 'Nuevo producto', exact: true }).click()
+  await expect(page.getByLabel('Este producto tiene tallas o colores')).toHaveCount(0)
   await page.getByLabel('Nombre', { exact: true }).fill('UNSAVED ALPHA')
   await page.getByLabel('Tienda', { exact: true }).selectOption('3')
   await expect(page.getByRole('button', { name: 'Nuevo producto', exact: true })).toBeVisible()
   await expect(page.locator('input[value="UNSAVED ALPHA"]')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Nuevo producto', exact: true }).click()
+  await expect(page.getByText('Fotografías del producto')).toBeVisible()
+  await expect(page.getByLabel('Este producto tiene tallas o colores')).toHaveCount(0)
   await page.getByRole('button', { name: 'Categorias', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Categorias', exact: true })).toBeVisible()
   expect(calls.products).toContain(3); expect(calls.categories).toContain(3)
@@ -179,6 +186,7 @@ test('failed module write does not change flags and requires explicit reload', a
   const { behavior, db, calls } = await setup(page, 'super_admin')
   behavior.failSave = true
   await page.getByLabel('Staff', { exact: true }).check()
+  await page.getByLabel('Tallas y colores').check()
   await page.getByRole('button', { name: 'Guardar cambios' }).click()
   await expect(page.getByRole('alert')).toBeVisible()
   expect(db.get(1)?.staff_enabled).toBe(false)
@@ -192,6 +200,7 @@ test('failed or concurrent save never silently overwrites; requires reload', asy
   const { behavior, calls } = await setup(page, 'super_admin')
   behavior.conflict = true
   await page.getByLabel('Staff', { exact: true }).check()
+  await page.getByLabel('Tallas y colores').check()
   await page.getByRole('button', { name: 'Guardar cambios' }).click()
   await expect(page.getByRole('alert')).toContainText('No se confirmo')
   await expect(page.getByRole('button', { name: 'Guardar cambios' })).toBeDisabled()

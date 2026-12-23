@@ -1,3 +1,6 @@
+import { Gallery, VariantFields } from './ProductOptionsFields'
+import { desiredVariants, optionsDraft, photosChanged, type OptionsDraft, type Photo } from './productOptions'
+import { readOptions, saveOptions, type Uploads } from '../../services/productOptions'
 import { RecoveryBoundary } from '../../components/RecoveryBoundary'
 import { productBrowserStorage } from '../../services/productBrowserStorage'
 import { productAbortController } from '../../services/productCompatibility'
@@ -25,7 +28,7 @@ import {
   getProductImageUrl,
   productImageCoordinator,
 } from '../../services/productImages'
-import { prepareProductImage, type PreparedProductImage } from '../../services/productImagePreparation'
+import { prepareProductImage } from '../../services/productImagePreparation'
 import type { ProductImageOperation } from '../../services/productImageOperation'
 import { listCategories } from '../../services/categories'
 import {
@@ -66,11 +69,11 @@ const imagePhaseLabels = {
   linked: 'Vinculada', uncertain: 'Verificacion pendiente', conflict: 'Conflicto',
 }
 
-export function ProductsPage(props: { store: Store; userId: string; onLeave?: () => void }) {
+export function ProductsPage(props: { store: Store; userId: string; variantsEnabled?: boolean; onLeave?: () => void }) {
   const diagnostics = useMemo(() => imageDiagnostics(props.userId, props.store.id), [props.userId, props.store.id])
   return <RecoveryBoundary onLeave={props.onLeave} module="products" report={(error, info) => diagnostics.incident(error, info)} key={`${props.userId}.${props.store.id}`}><ProductsEditor {...props} diagnostics={diagnostics} /></RecoveryBoundary>
 }
-function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: string; diagnostics: ReturnType<typeof imageDiagnostics> }) {
+function ProductsEditor({ store, userId, variantsEnabled = false, diagnostics }: { store: Store; userId: string; variantsEnabled?: boolean; diagnostics: ReturnType<typeof imageDiagnostics> }) {
   const [products, setProducts] = useState<Product[]>([])
   const [categories, setCategories] = useState<Category[]>([])
   const [loading, setLoading] = useState(true)
@@ -84,8 +87,21 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
   const [isFormOpen, setIsFormOpen] = useState(false)
   const [editingProduct, setEditingProduct] = useState<Product | null>(null)
   const [form, setForm] = useState<FormState>(emptyForm)
-  const [imageFile, setImageFile] = useState<File | null>(null)
-  const [preparedImage, setPreparedImage] = useState<PreparedProductImage | null>(null)
+  function blankOptions() {
+    return optionsDraft({ cover: null, images: [], variants: variantsEnabled ? [] : null })
+  }
+  const [options, setOptions] = useState(blankOptions)
+  const uploads = useRef<Uploads>(new Map())
+  const selection = options.photos.find(p => p.prepared)
+  const preparedImage = selection?.prepared
+  const imageFile = selection?.file
+  function changeOptions(next: OptionsDraft) {
+    setOptions(next)
+    if (next.photos !== options.photos && (selection || next.photos.some(p => p.prepared))) {
+      persistDraft(formValue.current, next.photos.some(p => !!p.prepared))
+      setInvalidImageSelection(false)
+    }
+  }
   const [invalidImageSelection, setInvalidImageSelection] = useState(false)
   const [imageOperation, setImageOperation] = useState<ProductImageOperation | null>(null)
   const saveInFlight = useRef(false)
@@ -209,14 +225,14 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
       }
       if (recovered) {
         replaceProduct(recovered)
-        openEditForm(recovered, true)
+        await openEditForm(recovered, true)
         return
       }
       if (!openDraft(null, emptyForm)) return
       setEditingProduct(null)
       confirmedSave.current = null
-      setImageFile(null)
-      setPreparedImage(null)
+      setOptions(blankOptions())
+      uploads.current.clear()
       setInvalidImageSelection(false)
       setImageOperation(null)
       setIsFormOpen(true)
@@ -228,7 +244,7 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
     }
   }
 
-  function openEditForm(product: Product, recovering = false) {
+  async function openEditForm(product: Product, recovering = false) {
     if (saveInFlight.current && !recovering) return
     try {
       try { setImageOperation(images.load(product.id)) } catch (error) {
@@ -245,6 +261,20 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
       setNotice({ type: 'error', message: 'No se cargaron ambas descripciones. Recarga el listado antes de editar el producto.' })
       return
     }
+    saveInFlight.current = true
+    setSaving(true)
+    try {
+      const initial = await readOptions(product, variantsEnabled)
+      if (!mounted.current) return
+      setOptions(optionsDraft(initial))
+      uploads.current.clear()
+    } catch {
+      setNotice({ type: 'error', message: 'No se cargaron los detalles del producto. Vuelve a abrirlo para evitar perder cambios.' })
+      return
+    } finally {
+      setSaving(false)
+      saveInFlight.current = false
+    }
     const nextForm = productFormFromProduct(product)
     try { if (!openDraft(product, nextForm)) return } catch {
       setNotice({ type: 'error', message: 'No se pudo abrir el borrador local. Revisa el almacenamiento del navegador.' })
@@ -258,8 +288,6 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
     } : null
     if (recovering) setNotice({ type: 'success', message: 'Producto recuperado. Puedes continuar editandolo.' })
     setEditingProduct(product)
-    setImageFile(null)
-    setPreparedImage(null)
     setInvalidImageSelection(false)
     setIsFormOpen(true)
   }
@@ -281,14 +309,18 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
     confirmedSave.current = null
     setEditingProduct(null)
     setForm(emptyForm)
-    setImageFile(null)
-    setPreparedImage(null)
+    setOptions(blankOptions())
+    uploads.current.clear()
     setInvalidImageSelection(false)
     setImageOperation(null)
   }
 
-  async function handleImageChange(file: File | null) {
+  async function handleImageChange(files: File[], append = false) {
     if (saveInFlight.current && !imagePreparation.current) return
+    if (files.length + (append ? options.photos.length : 0) > 5) {
+      setNotice({ type: 'error', message: 'Puedes agregar hasta 5 fotografías en total, incluida la portada.' })
+      return
+    }
     imagePreparation.current?.abort()
     diagnostic.current?.stage('canceled')
     let controller: AbortController
@@ -297,9 +329,8 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
       setNotice({ type: 'error', message: getErrorMessage(error) }); return
     }
     imagePreparation.current = controller
-    if (!file) {
-      setImageFile(null)
-      setPreparedImage(null)
+    if (!files.length) {
+      setOptions({ ...options, photos: selection ? optionsDraft(options.initial).photos : options.photos })
       setInvalidImageSelection(false)
       persistDraft(formValue.current, false)
       imagePreparation.current = null
@@ -311,18 +342,21 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
     setSaving(true)
     setPreparingImage(true)
     try {
-      const trace = diagnostics.start()
-      diagnostic.current = trace
-      const prepared = await prepareProductImage(file, undefined, undefined, { signal: controller.signal, stage: stage => { if (!controller.signal.aborted) trace.stage(stage) } })
-      if (controller.signal.aborted || imagePreparation.current !== controller) return
-      if (imageOperation && imageOperation.phase !== 'linked') {
-        if (prepared.sha256 !== imageOperation.sha256 || prepared.size !== imageOperation.size) {
-          throw new Error('Hay otra imagen pendiente. Reintenta o descarta ese cambio antes de seleccionar una distinta.')
+      const batch: Photo[] = []
+      for (const file of files) {
+        const trace = diagnostics.start()
+        diagnostic.current = trace
+        const prepared = await prepareProductImage(file, undefined, undefined, { signal: controller.signal, stage: stage => { if (!controller.signal.aborted) trace.stage(stage) } })
+        if (controller.signal.aborted || imagePreparation.current !== controller) return
+        if (imageOperation && imageOperation.phase !== 'linked') {
+          if (files.length !== 1 || prepared.sha256 !== imageOperation.sha256 || prepared.size !== imageOperation.size) {
+            throw new Error('Hay otra imagen pendiente. Reintenta o descarta ese cambio antes de seleccionar una distinta.')
+          }
+          prepared.selectionId = imageOperation.selectionId
         }
-        prepared.selectionId = imageOperation.selectionId
+        batch.push({ path: '', file, prepared, color: null })
       }
-      setImageFile(file)
-      setPreparedImage(prepared)
+      setOptions(current => ({ ...current, photos: append ? [...current.photos, ...batch] : batch }))
       setInvalidImageSelection(false)
       persistDraft(formValue.current, true)
       setNotice(null)
@@ -351,8 +385,8 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
       if (result.status === 'linked') {
         persistDraft(formValue.current, false)
         setImageOperation(null)
-        setPreparedImage(null)
-        setImageFile(null)
+        const initial = { ...options.initial, cover: result.product?.image_path ?? null }
+        setOptions({ ...options, initial, photos: optionsDraft(initial).photos })
         if (imageOperation.expectedPath) {
           try { reportCatalogCleanup(await cleanupCatalogImages(store.id, 'product', String(editingProduct.id))) }
           catch { console.warn('Catalog image cleanup could not be confirmed.') }
@@ -370,8 +404,7 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
       images.discard(editingProduct.id)
       persistDraft(formValue.current, false)
       setImageOperation(null)
-      setPreparedImage(null)
-      setImageFile(null)
+      setOptions({ ...options, photos: optionsDraft(options.initial).photos })
       setNotice({ type: 'success', message: 'Cambio descartado. Los archivos almacenados se conservaron.' })
     } catch (caughtError) { setNotice({ type: 'error', message: getErrorMessage(caughtError) }) }
   }
@@ -388,7 +421,7 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
 
     saveInFlight.current = true
     const wasEditing = Boolean(editingProduct)
-    let phase: 'validation' | 'product' | 'image' = 'validation'
+    let phase: 'validation' | 'product' | 'image' | 'options' = 'validation'
     try {
       setSaving(true)
       setNotice(null)
@@ -400,6 +433,12 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
       if (imageOperation && imageOperation.phase !== 'linked') {
         throw new Error('Hay una imagen pendiente. Usa Reintentar imagen antes de guardar otros cambios.')
       }
+      const variants = desiredVariants(options)
+      if (options.photos.length > 5) throw new Error('Elige un máximo de 5 fotografías, incluida la portada.')
+      if (options.enabled && !options.variants.length) throw new Error('Agrega una talla o un color, o desmarca la opción.')
+      if (options.enabled && options.variants.length > 30) throw new Error('El máximo es 30 combinaciones.')
+      const removed = variants ? options.initial.variants?.filter(v => !variants.some(row => row.id === v.id)).length : 0
+      if (removed && !window.confirm(`Se eliminarán ${removed} combinaciones guardadas y su disponibilidad. ¿Quieres continuar?`)) return
       const confirmed = confirmedSave.current
       const baseline = editingProduct && confirmed
         && confirmed.storeId === store.id && confirmed.ownerId === store.owner_user_id
@@ -433,7 +472,9 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
         }
       }
 
-      if (preparedImage && imageFile) {
+      const galleryChanged = photosChanged(options)
+      const single = options.photos.length === 1 && !options.initial.images.length && preparedImage && imageFile && !variants && !uploads.current.size
+      if (single) {
         phase = 'image'
         images.begin(savedProduct, store.slug, preparedImage, editingProduct?.image_path ?? null)
         const result = await images.run(savedProduct.id, preparedImage)
@@ -444,6 +485,13 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
           const cleanup = await cleanupCatalogImages(store.id, 'product', String(savedProduct.id))
           reportCatalogCleanup(cleanup)
         } catch { console.warn('Catalog image cleanup could not be confirmed.') }
+      } else if (galleryChanged || variants) {
+        phase = 'options'
+        savedProduct = await saveOptions(store, savedProduct, options, uploads.current)
+        if (galleryChanged && (options.initial.cover || options.initial.images.length)) {
+          try { reportCatalogCleanup(await cleanupCatalogImages(store.id, 'product', String(savedProduct.id))) }
+          catch { console.warn('Catalog image cleanup could not be confirmed.') }
+        }
       }
 
       replaceProduct(savedProduct)
@@ -459,11 +507,13 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
       confirmedSave.current = null
       setEditingProduct(null)
       setForm(emptyForm)
-      setImageFile(null)
-      setPreparedImage(null)
+      setOptions(blankOptions())
+      uploads.current.clear()
       setImageOperation(null)
     } catch (caughtError) {
-      setNotice({ type: 'error', message: phase === 'image'
+      setNotice({ type: 'error', message: phase === 'options'
+        ? `Los datos básicos se guardaron. Falta confirmar los detalles. ${getErrorMessage(caughtError)}`
+        : phase === 'image'
         ? `Producto guardado; falta completar la imagen. ${getErrorMessage(caughtError)}`
         : phase === 'product'
           ? `No se pudieron guardar los datos del producto. ${getErrorMessage(caughtError)}`
@@ -554,7 +604,7 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
 
         <button
           className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-400"
-          disabled={saving}
+          disabled={saving || isFormOpen}
           onClick={() => void openCreateForm()}
           type="button"
         >
@@ -601,10 +651,12 @@ function ProductsEditor({ store, userId, diagnostics }: { store: Store; userId: 
           setForm={changeForm}
           categories={categories}
           editingProduct={editingProduct}
-          imageFile={imageFile}
+          options={options}
+          changeOptions={changeOptions}
+          imageFile={imageFile ?? null}
           imageReselectionRequired={activeDraft.current?.imagePending === true}
           imageOperation={imageOperation}
-          onImageChange={(file) => void handleImageChange(file)}
+          onImageChange={(files, append) => void handleImageChange(files, append)}
           onRetryImage={() => void retryImage()}
           onDiscardImage={discardImage}
           onCancel={closeForm}
@@ -675,6 +727,7 @@ function ProductForm({
   setForm,
   categories,
   editingProduct,
+  options, changeOptions,
   imageFile,
   imageReselectionRequired,
   imageOperation,
@@ -691,12 +744,14 @@ function ProductForm({
   setForm: Dispatch<SetStateAction<FormState>>
   categories: Category[]
   editingProduct: Product | null
+  options: OptionsDraft
+  changeOptions: (next: OptionsDraft) => void
   imageFile: File | null
   imageReselectionRequired: boolean
   imageOperation: ProductImageOperation | null
   onRetryImage: () => void
   onDiscardImage: () => void
-  onImageChange: (file: File | null) => void
+  onImageChange: (files: File[], append?: boolean) => void
   onCancel: () => void
   onSubmit: (event: FormEvent<HTMLFormElement>) => void
 }) {
@@ -801,17 +856,20 @@ function ProductForm({
           <DescriptionField field="long_description" value={form.long_description} setForm={setForm} />
         </div>
 
+        {options.initial.variants !== null && <VariantFields draft={options} change={changeOptions} />}
         <DiscountFields form={form} setForm={setForm} />
 
         <div className="block">
-          <label className="mb-1.5 block text-sm font-semibold text-slate-700" htmlFor="product-image">Imagen</label>
-          <div className="rounded-md border border-dashed border-slate-300 px-3 py-3">
+          <Gallery draft={options} change={changeOptions} add={files => onImageChange(files, true)}
+            busy={saving || (!!imageOperation && imageOperation.phase !== 'linked')} />
+          <div className="mt-2">
+            {options.photos.length <= 1 && <>
             <label
               className="inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
               htmlFor="product-image"
             >
               <ImagePlus aria-hidden="true" size={16} />
-              Seleccionar imagen
+              {options.photos.length ? 'Reemplazar esta foto' : 'Seleccionar imágenes'}
             </label>
             <input
               accept="image/png,image/jpeg,image/webp"
@@ -820,16 +878,17 @@ function ProductForm({
               id="product-image"
               ref={imageInput}
               onChange={(event) => {
-                const file = event.target.files?.[0]
+                const files = Array.from(event.target.files ?? [])
                 event.target.value = ''
-                if (file) onImageChange(file)
+                if (files.length) onImageChange(files, files.length > 1 && options.photos.length > 0)
               }}
-              type="file"
+              type="file" multiple
             />
+            </>}
             <p className="mt-2 break-all text-xs text-slate-500">
-              {imageFile
+              {imageFile && options.photos.length === 1
                 ? imageFile.name
-                : 'PNG, JPG o WebP. Maximo 60 MB. Se optimiza automaticamente.'}
+                : 'PNG, JPG o WebP. Máximo 60 MB por foto. Se optimizan automáticamente.'}
             </p>
             {preparingImage && <p role="status" className="mt-2 text-sm text-slate-600">Preparando imagen...</p>}
             {imageFile || imageReselectionRequired ? (
@@ -837,11 +896,11 @@ function ProductForm({
                 className="mt-2 text-xs font-medium text-slate-700 underline"
                 onClick={() => {
                   if (imageInput.current) imageInput.current.value = ''
-                  onImageChange(null)
+                  onImageChange([])
                 }}
                 type="button"
               >
-                Quitar seleccion
+                {imageFile && (options.photos.length > 1 || options.initial.images.length) ? 'Deshacer cambios en las fotos' : 'Quitar seleccion'}
               </button>
             ) : null}
             {imageOperation && imageOperation.phase !== 'linked' ? (
@@ -1130,6 +1189,7 @@ function ProductTable({
                 <div className="flex justify-end gap-2">
                   <IconButton
                     label="Editar producto"
+                    disabled={deletionDisabled}
                     onClick={() => onEdit(product)}
                   >
                     <Pencil aria-hidden="true" size={16} />

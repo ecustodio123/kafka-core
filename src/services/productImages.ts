@@ -19,7 +19,7 @@ function validateOperation(o: ProductImageOperation) {
   if (!validImageOperation(o, o.ownerId, o.storeId, o.productId)) throw new Error('Operacion no valida.')
 }
 
-async function upload(o: ProductImageOperation, blob: Blob) {
+export async function upload(o: ProductImageOperation, blob: Blob) {
   validateOperation(o)
   if (blob.type !== 'image/webp' || blob.size !== o.size || blob.size > MAX_PRODUCT_IMAGE_BYTES
     || await imageDigest(await blob.arrayBuffer()) !== o.sha256) throw new Error('Archivo no coincidente.')
@@ -35,7 +35,7 @@ async function upload(o: ProductImageOperation, blob: Blob) {
   } finally { clearTimeout(timer) }
 }
 
-async function verify(o: ProductImageOperation): Promise<'match' | 'absent' | 'different' | 'unknown'> {
+export async function verify(o: ProductImageOperation): Promise<'match' | 'absent' | 'different' | 'unknown'> {
   validateOperation(o)
   try {
     return await withProductDeadline(async signal => {

@@ -22,7 +22,7 @@ export function BoundaryFault({ kind }: { kind: string }) {
 }
 export function HarnessProducts({ storeId }: { storeId: number }) { return (
   <main className="px-4 py-6 sm:px-6 lg:px-8">
-  <ProductsPage userId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" store={{ id: storeId, name: 'LOCAL STORE', slug: 'local-store',
+  <ProductsPage variantsEnabled={new URLSearchParams(location.search).has('variants')} userId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" store={{ id: storeId, name: 'LOCAL STORE', slug: 'local-store',
     owner_user_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', created_at: '2026-10-17T00:00:00Z' }} />
   </main>
 ) }

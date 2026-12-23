@@ -130,7 +130,7 @@ function StoreWorkspace({ store, userId, role }: { store: Store; userId: string;
     </aside>
     <main className="min-w-0 space-y-4 px-4 py-6 sm:px-6">
       {legacy && <p role="status" className="border-l-4 border-amber-500 bg-amber-50 p-3 text-sm text-amber-950">Esta tienda aun no tiene configuracion de modulos. Commerce figura deshabilitado; conservas el acceso de compatibilidad a tu catalogo existente.</p>}
-      {active === 'products' && <ProductsPage store={store} userId={userId} onLeave={() => setSection(sections.includes('categories') ? 'categories' : 'modules')} />}
+      {active === 'products' && <ProductsPage variantsEnabled={features.row?.variants_enabled === true} store={store} userId={userId} onLeave={() => setSection(sections.includes('categories') ? 'categories' : 'modules')} />}
       {active === 'categories' && <CategoriesPage store={store} />}
       {active === 'modules' && <ModuleSettings row={features.row} superAdmin={role === 'super_admin'} saving={features.saving} save={features.save} reload={features.reload} />}
       {(active === 'services' || active === 'staff') && <ContentPage key={active} kind={active} store={store} enabled={features.row?.[active === 'services' ? 'services_enabled' : 'staff_enabled'] === true} />}
@@ -145,7 +145,7 @@ function ModuleSettings({ row, superAdmin, saving, save, reload }: {
 }) {
   const [draft, setDraft] = useState<ModuleFlags>(() => ({
     commerce_enabled: row?.commerce_enabled === true, services_enabled: row?.services_enabled === true, staff_enabled: row?.staff_enabled === true,
-    publications_enabled: row?.publications_enabled === true,
+    publications_enabled: row?.publications_enabled === true, variants_enabled: row?.variants_enabled === true,
   }))
   const [message, setMessage] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
@@ -168,6 +168,10 @@ function ModuleSettings({ row, superAdmin, saving, save, reload }: {
       <Toggle label="Servicios" checked={draft.services_enabled === true} onChange={value => setDraft(s => ({ ...s, services_enabled: value }))} />
       <Toggle label="Staff" checked={draft.staff_enabled === true} onChange={value => setDraft(s => ({ ...s, staff_enabled: value }))} />
       <Toggle label="Publicaciones" checked={draft.publications_enabled === true} onChange={value => setDraft(s => ({ ...s, publications_enabled: value }))} />
+      {superAdmin && <div>
+        <Toggle label="Tallas y colores" checked={draft.variants_enabled} onChange={value => setDraft(s => ({ ...s, variants_enabled: value }))} />
+        <p className="mt-1 text-sm text-slate-500">Permite configurar productos con diferentes tallas, colores y disponibilidad por combinación.</p>
+      </div>}
       {superAdmin && <button className={buttonClass} disabled={Boolean(unchanged)} onClick={() => void submit()}><Save size={16} />{saving ? 'Guardando...' : row ? 'Guardar cambios' : 'Crear configuracion'}</button>}
     </fieldset>
     {!superAdmin && <p className="text-sm text-slate-600">Solo Super Admin puede modificar los modulos.</p>}
