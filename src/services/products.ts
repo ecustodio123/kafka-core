@@ -13,12 +13,17 @@ const PRODUCT_COLUMNS =
 
 export type ProductFormInput = ProductCreationInput
 
-export async function getProducts(storeId: Store['id']): Promise<Product[]> {
+export type CatalogProduct = Product & {
+  product_variants?: { color_hex: string | null; available: boolean }[]
+}
+
+export async function getProducts(storeId: Store['id'], variantsEnabled = false): Promise<CatalogProduct[]> {
   const { data, error } = await getSupabaseClient()
     .from('products')
-    .select(PRODUCT_COLUMNS)
+    .select(variantsEnabled ? `${PRODUCT_COLUMNS},product_variants(color_hex,available)` : PRODUCT_COLUMNS)
     .eq('store_id', storeId)
     .order('created_at', { ascending: false })
+    .overrideTypes<CatalogProduct[], { merge: false }>()
 
   if (error) {
     throw new Error(error.message)
@@ -70,7 +75,7 @@ export async function updateProduct(
 
   // Keep display defaults (e.g. NULL rating shown as 5) out of unrelated edits.
   if (baseline) {
-    for (const key of ['name', 'price', 'discount_active', 'discount_price', 'visual_rating', 'category_id', 'available'] as const) {
+    for (const key of ['name', 'description', 'long_description', 'price', 'discount_active', 'discount_price', 'visual_rating', 'category_id', 'available'] as const) {
       if (input[key] === baseline[key]) delete payload[key]
     }
   }

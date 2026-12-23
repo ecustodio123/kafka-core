@@ -1,4 +1,5 @@
-import { Gallery, VariantFields } from './ProductOptionsFields'
+import './productWorkspace.css'
+import { AvailabilityMatrix, Gallery, Preview, VariantFields } from './ProductOptionsFields'
 import { desiredVariants, optionsDraft, photosChanged, type OptionsDraft, type Photo } from './productOptions'
 import { readOptions, saveOptions, type Uploads } from '../../services/productOptions'
 import { RecoveryBoundary } from '../../components/RecoveryBoundary'
@@ -20,7 +21,9 @@ import {
   RefreshCw,
   Save,
   Star,
-  Tag,
+  Search,
+  SlidersHorizontal,
+  Eye,
   Trash2,
   X,
 } from 'lucide-react'
@@ -37,6 +40,7 @@ import {
   setProductAvailability,
   updateProduct,
   type ProductFormInput,
+  type CatalogProduct,
 } from '../../services/products'
 import type { Category, Product, Store } from '../../types/database'
 import { createProductCreationCoordinator } from '../../services/productCreation'
@@ -74,7 +78,7 @@ export function ProductsPage(props: { store: Store; userId: string; variantsEnab
   return <RecoveryBoundary onLeave={props.onLeave} module="products" report={(error, info) => diagnostics.incident(error, info)} key={`${props.userId}.${props.store.id}`}><ProductsEditor {...props} diagnostics={diagnostics} /></RecoveryBoundary>
 }
 function ProductsEditor({ store, userId, variantsEnabled = false, diagnostics }: { store: Store; userId: string; variantsEnabled?: boolean; diagnostics: ReturnType<typeof imageDiagnostics> }) {
-  const [products, setProducts] = useState<Product[]>([])
+  const [products, setProducts] = useState<CatalogProduct[]>([])
   const [categories, setCategories] = useState<Category[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -84,6 +88,9 @@ function ProductsEditor({ store, userId, variantsEnabled = false, diagnostics }:
   )
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<Notice | null>(null)
+  const [quick, setQuick] = useState(false)
+  const [search, setSearch] = useState('')
+  const [filter, setFilter] = useState('Todos')
   const [isFormOpen, setIsFormOpen] = useState(false)
   const [editingProduct, setEditingProduct] = useState<Product | null>(null)
   const [form, setForm] = useState<FormState>(emptyForm)
@@ -185,7 +192,7 @@ function ProductsEditor({ store, userId, variantsEnabled = false, diagnostics }:
       setLoading(true)
       setError(null)
       const [nextProducts, nextCategories] = await Promise.all([
-        getProducts(store.id),
+        getProducts(store.id, variantsEnabled),
         listCategories(store.id),
       ])
       if (mounted.current) { setProducts(nextProducts); setCategories(nextCategories) }
@@ -194,7 +201,7 @@ function ProductsEditor({ store, userId, variantsEnabled = false, diagnostics }:
     } finally {
       if (mounted.current) setLoading(false)
     }
-  }, [store.id])
+  }, [store.id, variantsEnabled])
 
   // The product list is synchronized with Supabase whenever the authenticated
   // user's store changes.
@@ -213,6 +220,10 @@ function ProductsEditor({ store, userId, variantsEnabled = false, diagnostics }:
     [products],
   )
 
+  const filtered = products.filter(product =>
+    product.name.toLowerCase().includes(search.trim().toLowerCase()) &&
+    (filter === 'Todos' || (filter === 'En oferta' ? hasActiveDiscount(product) : product.available === (filter === 'Disponibles'))))
+
   async function openCreateForm() {
     if (saveInFlight.current) return
     saveInFlight.current = true
@@ -229,6 +240,7 @@ function ProductsEditor({ store, userId, variantsEnabled = false, diagnostics }:
         return
       }
       if (!openDraft(null, emptyForm)) return
+      setQuick(false)
       setEditingProduct(null)
       confirmedSave.current = null
       setOptions(blankOptions())
@@ -244,10 +256,14 @@ function ProductsEditor({ store, userId, variantsEnabled = false, diagnostics }:
     }
   }
 
-  async function openEditForm(product: Product, recovering = false) {
+  async function openEditForm(product: Product, recovering = false, quickRequested = false) {
     if (saveInFlight.current && !recovering) return
     try {
-      try { setImageOperation(images.load(product.id)) } catch (error) {
+      try {
+        const pending = images.load(product.id)
+        if (pending && pending.phase !== 'linked') quickRequested = false
+        setImageOperation(pending)
+      } catch (error) {
         // An unavailable receipt store must not crash or prevent editing fields. Writes still fail closed.
         try { browserStorage.durable.getItem('kafka.storage-check') } catch { warnDraft() }
         if (!browserStorage.unavailable()) throw error
@@ -287,6 +303,9 @@ function ProductsEditor({ store, userId, variantsEnabled = false, diagnostics }:
       input: normalized.value,
     } : null
     if (recovering) setNotice({ type: 'success', message: 'Producto recuperado. Puedes continuar editandolo.' })
+    // A recovered draft can contain edits that are hidden in the quick panel.
+    const canUseDialog = typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function'
+    setQuick(quickRequested && canUseDialog && !activeDraft.current?.imagePending && sameDraftForm(formValue.current, nextForm))
     setEditingProduct(product)
     setInvalidImageSelection(false)
     setIsFormOpen(true)
@@ -494,7 +513,8 @@ function ProductsEditor({ store, userId, variantsEnabled = false, diagnostics }:
         }
       }
 
-      replaceProduct(savedProduct)
+      replaceProduct({ ...savedProduct, product_variants: variants ?? options.initial.variants ?? undefined })
+      if (!wasEditing) { setFilter('Todos'); setSearch('') }
 
       setNotice({
         type: 'success',
@@ -578,11 +598,11 @@ function ProductsEditor({ store, userId, variantsEnabled = false, diagnostics }:
     }
   }
 
-  function replaceProduct(updatedProduct: Product) {
+  function replaceProduct(updatedProduct: CatalogProduct) {
     setProducts((currentProducts) =>
       currentProducts.some((product) => product.id === updatedProduct.id)
         ? currentProducts.map((product) =>
-            product.id === updatedProduct.id ? updatedProduct : product,
+            product.id === updatedProduct.id ? { ...product, ...updatedProduct } : product,
           )
         : [updatedProduct, ...currentProducts],
     )
@@ -590,41 +610,21 @@ function ProductsEditor({ store, userId, variantsEnabled = false, diagnostics }:
 
   return (
     <section id="productos" className="mx-auto max-w-7xl">
-      <div className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+      {(!isFormOpen || quick) && <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="text-sm font-medium text-slate-500">Modulo activo</p>
-          <h2 className="mt-1 text-2xl font-semibold text-slate-950 sm:text-3xl">
-            Productos
-          </h2>
-          <p className="mt-2 max-w-2xl text-sm text-slate-600">
-            Gestiona el catalogo de {store.name}. La tienda se resuelve desde
-            Supabase Auth.
-          </p>
+          <h2 className="text-2xl font-semibold">Productos</h2>
+          <p className="text-sm text-slate-500">{products.length} productos · {availableCount} disponibles · {offerCount} en oferta</p>
         </div>
-
-        <button
-          className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-400"
-          disabled={saving || isFormOpen}
-          onClick={() => void openCreateForm()}
-          type="button"
-        >
-          <Plus aria-hidden="true" size={18} />
-          Nuevo producto
-        </button>
-      </div>
-
-      <div className="mb-5 grid gap-3 sm:grid-cols-3">
-        <Metric label="Productos" value={products.length} />
-        <Metric label="Disponibles" value={availableCount} />
-        <Metric label="En oferta" value={offerCount} />
-      </div>
+        <button className="pw-btn pw-primary max-sm:w-full" disabled={saving || loading || actionProductId !== null}
+          onClick={() => void openCreateForm()} type="button"><Plus size={17}/>Nuevo producto</button>
+      </div>}
 
       {preparingImage && <button type="button" className="mb-3 underline" onClick={() => {
         imagePreparation.current?.abort(); imagePreparation.current = null; diagnostic.current?.stage('canceled')
         saveInFlight.current = false; setSaving(false); setPreparingImage(false)
       }}>Cancelar preparacion de imagen</button>}
       {draftWarning && <p role="alert" className="mb-4 rounded border border-amber-400 bg-amber-50 p-3">{draftWarning}</p>}
-      {notice ? <NoticeBanner notice={notice} /> : null}
+      {!isFormOpen && notice && <NoticeBanner notice={notice} />}
 
       {!isFormOpen && recoverableDraft && <div className="mb-4 flex flex-wrap items-center gap-3" role="status">
         <span className="text-sm">Hay un borrador de producto sin guardar.</span>
@@ -644,6 +644,10 @@ function ProductsEditor({ store, userId, variantsEnabled = false, diagnostics }:
 
       {isFormOpen ? (
         <ProductForm
+          quick={quick}
+          expand={() => setQuick(false)}
+          notice={notice}
+          storeId={store.id}
           form={form}
           preparingImage={preparingImage}
           isEditing={Boolean(editingProduct)}
@@ -664,27 +668,19 @@ function ProductsEditor({ store, userId, variantsEnabled = false, diagnostics }:
         />
       ) : null}
 
-      <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-        <div className="flex flex-col gap-3 border-b border-slate-200 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h3 className="text-base font-semibold text-slate-950">
-              Lista de productos
-            </h3>
-            <p className="text-sm text-slate-500">
-              Filtrados por la tienda asociada a tu usuario.
-            </p>
+      {(!isFormOpen || quick) && <div className="pw-catalog">
+        <div className="flex flex-wrap items-center gap-3 p-3">
+          <label className="flex min-w-0 flex-auto items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm">
+            <Search size={17}/><input type="search" aria-label="Buscar producto" placeholder="Buscar producto" className="min-w-0 grow"
+              value={search} onChange={e => setSearch(e.target.value)}/>
+          </label>
+          <IconButton label="Actualizar" disabled={loading || saving || actionProductId !== null} onClick={() => void loadProducts()}><RefreshCw size={16}/></IconButton>
+          <div className="flex max-w-full gap-1 overflow-x-auto rounded-lg bg-slate-100 p-1 text-xs max-sm:w-full">
+            {['Todos','Disponibles','Agotados','En oferta'].map(item =>
+              <button className="grow rounded-md px-2 py-2 aria-pressed:bg-white aria-pressed:text-indigo-700 aria-pressed:shadow-sm"
+                type="button" key={item} aria-pressed={filter===item} onClick={() => setFilter(item)}>{item}</button>)}
           </div>
-          <button
-            className="inline-flex min-h-9 items-center justify-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
-            disabled={loading}
-            onClick={() => void loadProducts()}
-            type="button"
-          >
-            <RefreshCw aria-hidden="true" size={16} />
-            Actualizar
-          </button>
         </div>
-
         {loading ? (
           <StatePanel
             icon={<Loader2 className="animate-spin" aria-hidden="true" />}
@@ -703,23 +699,28 @@ function ProductsEditor({ store, userId, variantsEnabled = false, diagnostics }:
             title="Aun no hay productos"
             text="Crea el primer producto para esta tienda desde el boton Nuevo producto."
           />
+        ) : filtered.length === 0 ? (
+          <div className="p-6 text-center text-sm">Sin coincidencias. <button type="button" className="underline" onClick={() => { setSearch(''); setFilter('Todos') }}>Mostrar todos</button></div>
         ) : (
           <ProductTable
             actionProductId={actionProductId}
             categories={categories}
-            products={products}
+            products={filtered}
+            variantsEnabled={variantsEnabled}
+            onQuick={product => void openEditForm(product, false, true)}
             onAvailabilityChange={handleAvailabilityChange}
             onEdit={(product) => openEditForm(product)}
             onDelete={handleDelete}
             deletionDisabled={saving || isFormOpen || actionProductId !== null}
           />
         )}
-      </div>
+      </div>}
     </section>
   )
 }
 
 function ProductForm({
+  quick, expand, notice, storeId,
   form,
   preparingImage,
   isEditing,
@@ -737,6 +738,10 @@ function ProductForm({
   onCancel,
   onSubmit,
 }: {
+  quick: boolean
+  expand: () => void
+  notice: Notice | null
+  storeId: number
   form: FormState
   preparingImage: boolean
   isEditing: boolean
@@ -757,232 +762,310 @@ function ProductForm({
 }) {
   const imageInput = useRef<HTMLInputElement>(null)
   const formElement = useRef<HTMLFormElement>(null)
-  const editingProductId = editingProduct?.id
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [selected, setSelected] = useState(0)
+  const [step, setStep] = useState(0)
+  const [compact, setCompact] = useState(false)
+  const warningRef = useRef<HTMLDivElement>(null)
+  const [warning, setWarning] = useState('')
+  const variantsEnabled = options.initial.variants !== null
+  const steps = variantsEnabled ? ['Datos', 'Opciones', 'Fotos', 'Revisión'] : ['Datos', 'Fotos', 'Revisión']
+  const guided = !isEditing && !compact
+  const current = steps[step]
+  const reviewing = guided && current === 'Revisión'
+  const next = guided && !reviewing
+  const photo = options.photos[reviewing ? 0 : selected] ?? options.photos[0]
+
   useEffect(() => {
-    if (editingProductId == null) return
-    const element = formElement.current
-    if (!element) return
-    try {
-      if (typeof element.scrollIntoView !== 'function') return
-      const reduced = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)').matches : true
-      element.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' })
-    } catch {
-      try { element.scrollIntoView() } catch { /* Scrolling is optional, never block the form. */ }
+    if (!quick) return
+    const panel = dialog.current!
+    const overflow = document.body.style.overflow
+    panel.showModal()
+    document.body.style.overflow = 'hidden'
+    return () => { panel.close(); document.body.style.overflow = overflow }
+  }, [quick])
+
+  useEffect(() => {
+    if (quick) return
+    try { formElement.current?.scrollIntoView?.({ block: 'start' }) } catch { /* Optional on older browsers. */ }
+  }, [step, quick, compact, isEditing])
+
+  useEffect(() => {
+    if (warning || notice?.type === 'error') {
+      try { warningRef.current?.scrollIntoView?.({ block: 'nearest' }) } catch { /* Keep the message visible in the form. */ }
     }
-  }, [editingProductId])
-  return (
-    <form
-      ref={formElement}
-      className="mb-5 scroll-mt-4 rounded-lg border border-slate-200 bg-white p-4 shadow-sm"
-      onSubmit={onSubmit}
-    >
-      <fieldset className="min-w-0" disabled={saving && !preparingImage}>
-      <div className="mb-4 flex items-start justify-between gap-4">
-        <div>
-          <h3 className="text-base font-semibold text-slate-950">
-            {isEditing ? 'Editar producto' : 'Nuevo producto'}
-          </h3>
-          <p className="text-sm text-slate-500">
-            El producto se asociara automaticamente a tu tienda.
-          </p>
-        </div>
+  }, [warning, notice])
+
+  function navigate(target: number) {
+    if (saving) return
+    if (target > step) {
+      const result = parseProductForm(form, categories, storeId)
+      if ('error' in result) return setWarning(result.error)
+      if (variantsEnabled && target > steps.indexOf('Opciones') && options.enabled && !options.variants.length) {
+        return setWarning('Agrega una talla o un color, o desmarca la opción.')
+      }
+      if (target === steps.length - 1 && imageReselectionRequired && !imageFile) {
+        return setWarning('Selecciona nuevamente la imagen pendiente o quita la selección.')
+      }
+    }
+    setWarning('')
+    setStep(target)
+  }
+
+  const availability = (
+    <Toggle
+      checked={form.available}
+      label={form.available ? 'Disponible' : 'Agotado'}
+      onChange={(available) =>
+        setForm((current) => ({ ...current, available }))
+      }
+    />
+  )
+  const pricing = <div className="pw-pricing">
+    <Field label="Precio" htmlFor="product-price">
+      <input
+        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
+        id="product-price"
+        min="0"
+        onChange={(event) =>
+          setForm((current) => ({ ...current, price: event.target.value }))
+        }
+        placeholder="120.00"
+        step="0.01"
+        type="number"
+        value={form.price}
+      />
+    </Field>
+
+    <DiscountFields form={form} setForm={setForm}/>
+  </div>
+  const basic = <section className="pw-card">
+    <div className="pw-bar"><h4>Datos del producto</h4>{availability}</div>
+    <Field label="Nombre" htmlFor="product-name">
+      <input
+        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
+        id="product-name"
+        maxLength={120}
+        onChange={(event) =>
+          setForm((current) => ({ ...current, name: event.target.value }))
+        }
+        placeholder="Nombre del producto"
+        value={form.name}
+      />
+    </Field>
+
+    <Field label="Categoría" htmlFor="product-category">
+      <select
+        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
+        id="product-category"
+        onChange={(event) =>
+          setForm((current) => ({
+            ...current,
+            category_id: event.target.value,
+          }))
+        }
+        value={form.category_id}
+      >
+        <option value="">Sin categoría</option>
+        {getSelectableCategories(categories, editingProduct).map(
+          (category) => (
+            <option key={category.id} value={category.id}>
+              {category.name}
+              {category.active ? '' : ' (inactiva)'}
+            </option>
+          ),
+        )}
+      </select>
+    </Field>
+    {pricing}
+  </section>
+  const descriptions = <section className="pw-card">
+    <DescriptionField field="description" value={form.description} setForm={setForm}/>
+    <details>
+      <summary className="cursor-pointer text-sm font-semibold">Descripción detallada y calificación</summary>
+      <div className="mt-3 grid gap-3">
+        <DescriptionField field="long_description" value={form.long_description} setForm={setForm}/>
+        <Field label="Calificación visual" htmlFor="product-rating">
+          <div className="rounded-md border border-slate-300 px-3 py-2">
+            <div className="flex items-center gap-2">
+              <Star
+                aria-hidden="true"
+                className="fill-amber-400 text-amber-400"
+                size={17}
+              />
+              <input
+                className="w-full text-sm outline-none"
+                id="product-rating"
+                max="5"
+                min="0"
+                onChange={(event) =>
+                  setForm((current) => ({
+                    ...current,
+                    visual_rating: event.target.value,
+                  }))
+                }
+                step="0.1"
+                type="number"
+                value={form.visual_rating}
+              />
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Valor administrado por el negocio, de 0 a 5.
+            </p>
+          </div>
+        </Field>
+      </div>
+    </details>
+  </section>
+  const gallery = <section className="pw-card">
+    <Gallery selected={selected} select={setSelected} draft={options} change={changeOptions} add={files => onImageChange(files, true)}
+      busy={saving || (!!imageOperation && imageOperation.phase !== 'linked')} />
+    <div className="mt-2">
+      {options.photos.length <= 1 && <>
+      <label
+        className="inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
+        htmlFor="product-image"
+      >
+        <ImagePlus aria-hidden="true" size={16} />
+        {options.photos.length ? 'Reemplazar esta foto' : 'Seleccionar imágenes'}
+      </label>
+      <input
+        accept="image/png,image/jpeg,image/webp"
+        aria-label="Imagen de producto"
+        className="sr-only"
+        id="product-image"
+        ref={imageInput}
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? [])
+          event.target.value = ''
+          if (files.length) onImageChange(files, files.length > 1 && options.photos.length > 0)
+        }}
+        type="file" multiple
+      />
+      </>}
+      <p className="mt-2 break-all text-xs text-slate-500">
+        {imageFile && options.photos.length === 1
+          ? imageFile.name
+          : 'PNG, JPG o WebP. Máximo 60 MB por foto. Se optimizan automáticamente.'}
+      </p>
+      {preparingImage && <p role="status" className="mt-2 text-sm text-slate-600">Preparando imagen...</p>}
+      {imageFile || imageReselectionRequired ? (
         <button
-          aria-label="Cerrar formulario"
-          className="rounded-md p-2 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
-          onClick={onCancel}
+          className="mt-2 text-xs font-medium text-slate-700 underline"
+          onClick={() => {
+            if (imageInput.current) imageInput.current.value = ''
+            onImageChange([])
+          }}
           type="button"
         >
-          <X aria-hidden="true" size={18} />
+          {imageFile && (options.photos.length > 1 || options.initial.images.length) ? 'Deshacer cambios en las fotos' : 'Quitar seleccion'}
         </button>
-      </div>
-
-      <div className="grid gap-4 lg:grid-cols-[1fr_180px]">
-        <div className="grid min-w-0 gap-4 sm:grid-cols-[1fr_140px] lg:col-span-2 lg:grid-cols-[2fr_140px_1fr]">
-          <Field label="Nombre" htmlFor="product-name">
-            <input
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
-              id="product-name"
-              maxLength={120}
-              onChange={(event) =>
-                setForm((current) => ({ ...current, name: event.target.value }))
-              }
-              placeholder="Royal Canin Adult"
-              value={form.name}
-            />
-          </Field>
-
-          <Field label="Precio" htmlFor="product-price">
-            <input
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
-              id="product-price"
-              min="0"
-              onChange={(event) =>
-                setForm((current) => ({ ...current, price: event.target.value }))
-              }
-              placeholder="120.00"
-              step="0.01"
-              type="number"
-              value={form.price}
-            />
-          </Field>
-
-          <Field label="Categoria" htmlFor="product-category">
-            <select
-              className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200"
-              id="product-category"
-              onChange={(event) =>
-                setForm((current) => ({
-                  ...current,
-                  category_id: event.target.value,
-                }))
-              }
-              value={form.category_id}
-            >
-              <option value="">Sin categoria</option>
-              {getSelectableCategories(categories, editingProduct).map(
-                (category) => (
-                  <option key={category.id} value={category.id}>
-                    {category.name}
-                    {category.active ? '' : ' (inactiva)'}
-                  </option>
-                ),
-              )}
-            </select>
-          </Field>
-        </div>
-
-        <div className="grid min-w-0 gap-4 lg:col-span-2">
-          <DescriptionField field="description" value={form.description} setForm={setForm} />
-          <DescriptionField field="long_description" value={form.long_description} setForm={setForm} />
-        </div>
-
-        {options.initial.variants !== null && <VariantFields draft={options} change={changeOptions} />}
-        <DiscountFields form={form} setForm={setForm} />
-
-        <div className="block">
-          <Gallery draft={options} change={changeOptions} add={files => onImageChange(files, true)}
-            busy={saving || (!!imageOperation && imageOperation.phase !== 'linked')} />
-          <div className="mt-2">
-            {options.photos.length <= 1 && <>
-            <label
-              className="inline-flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-md border border-slate-300 px-3 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
-              htmlFor="product-image"
-            >
-              <ImagePlus aria-hidden="true" size={16} />
-              {options.photos.length ? 'Reemplazar esta foto' : 'Seleccionar imágenes'}
-            </label>
-            <input
-              accept="image/png,image/jpeg,image/webp"
-              aria-label="Imagen de producto"
-              className="sr-only"
-              id="product-image"
-              ref={imageInput}
-              onChange={(event) => {
-                const files = Array.from(event.target.files ?? [])
-                event.target.value = ''
-                if (files.length) onImageChange(files, files.length > 1 && options.photos.length > 0)
-              }}
-              type="file" multiple
-            />
-            </>}
-            <p className="mt-2 break-all text-xs text-slate-500">
-              {imageFile && options.photos.length === 1
-                ? imageFile.name
-                : 'PNG, JPG o WebP. Máximo 60 MB por foto. Se optimizan automáticamente.'}
-            </p>
-            {preparingImage && <p role="status" className="mt-2 text-sm text-slate-600">Preparando imagen...</p>}
-            {imageFile || imageReselectionRequired ? (
-              <button
-                className="mt-2 text-xs font-medium text-slate-700 underline"
-                onClick={() => {
-                  if (imageInput.current) imageInput.current.value = ''
-                  onImageChange([])
-                }}
-                type="button"
-              >
-                {imageFile && (options.photos.length > 1 || options.initial.images.length) ? 'Deshacer cambios en las fotos' : 'Quitar seleccion'}
-              </button>
-            ) : null}
-            {imageOperation && imageOperation.phase !== 'linked' ? (
-              <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-200 pt-3" role="status">
-                <p className="text-sm text-slate-600">Imagen pendiente: {imagePhaseLabels[imageOperation.phase]}</p>
-                <div className="flex shrink-0 gap-2">
-                  <button disabled={saving} aria-label="Reintentar imagen" title="Reintentar imagen" className="rounded-md border border-slate-300 p-2" type="button" onClick={onRetryImage}>
-                    <RefreshCw aria-hidden="true" size={16} />
-                  </button>
-                  <button disabled={saving} aria-label="Descartar cambio de imagen" title="Descartar cambio sin borrar archivos" className="rounded-md border border-slate-300 p-2" type="button" onClick={onDiscardImage}>
-                    <X aria-hidden="true" size={16} />
-                  </button>
-                </div>
-              </div>
-            ) : null}
+      ) : null}
+      {imageOperation && imageOperation.phase !== 'linked' ? (
+        <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-200 pt-3" role="status">
+          <p className="text-sm text-slate-600">Imagen pendiente: {imagePhaseLabels[imageOperation.phase]}</p>
+          <div className="flex shrink-0 gap-2">
+            <button disabled={saving} aria-label="Reintentar imagen" title="Reintentar imagen" className="rounded-md border border-slate-300 p-2" type="button" onClick={onRetryImage}>
+              <RefreshCw aria-hidden="true" size={16} />
+            </button>
+            <button disabled={saving} aria-label="Descartar cambio de imagen" title="Descartar cambio sin borrar archivos" className="rounded-md border border-slate-300 p-2" type="button" onClick={onDiscardImage}>
+              <X aria-hidden="true" size={16} />
+            </button>
           </div>
         </div>
-
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-1">
-          <Field label="Calificacion visual" htmlFor="product-rating">
-            <div className="rounded-md border border-slate-300 px-3 py-2">
-              <div className="flex items-center gap-2">
-                <Star
-                  aria-hidden="true"
-                  className="fill-amber-400 text-amber-400"
-                  size={17}
-                />
-                <input
-                  className="w-full text-sm outline-none"
-                  id="product-rating"
-                  max="5"
-                  min="0"
-                  onChange={(event) =>
-                    setForm((current) => ({
-                      ...current,
-                      visual_rating: event.target.value,
-                    }))
-                  }
-                  step="0.1"
-                  type="number"
-                  value={form.visual_rating}
-                />
-              </div>
-              <p className="mt-1 text-xs text-slate-500">
-                Valor administrado por el negocio, de 0 a 5.
-              </p>
-            </div>
-          </Field>
-          <Toggle
-            checked={form.available}
-            label={form.available ? 'Disponible' : 'Agotado'}
-            onChange={(available) =>
-              setForm((current) => ({ ...current, available }))
-            }
-          />
-        </div>
-      </div>
-
-      <div className="mt-4 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-        <button
-          className="inline-flex min-h-10 items-center justify-center rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-700 transition hover:bg-slate-50"
-          onClick={onCancel}
-          type="button"
-        >
-          Cancelar
-        </button>
-        <button
-          className="inline-flex min-h-10 items-center justify-center gap-2 rounded-md bg-slate-950 px-4 py-2 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:cursor-not-allowed disabled:bg-slate-400"
-          disabled={saving}
-          type="submit"
-        >
-          {saving ? (
-            <Loader2 className="animate-spin" aria-hidden="true" size={16} />
-          ) : (
-            <Save aria-hidden="true" size={16} />
-          )}
-          Guardar
-        </button>
-      </div>
-      </fieldset>
-    </form>
+      ) : null}
+    </div>
+  </section>
+  const variants = variantsEnabled && <section className="pw-card">
+    <VariantFields draft={options} change={changeOptions}/>
+  </section>
+  const preview = <section className="pw-card pw-preview">
+    <div className="pw-bar text-xs font-semibold uppercase tracking-wider text-slate-500">Vista de tienda <Eye size={16}/></div>
+    <div className="pw-photo">{photo ? <Preview photo={photo}/> : <ImagePlus size={32}/>}</div>
+    <div>
+      <small>{categories.find(c => c.id === form.category_id)?.name}</small>
+      <h4>{form.name.trim() || 'Tu producto'}</h4>
+      <PricePreview form={form}/>
+    </div>
+    {form.description && <p className="line-clamp-3 text-sm text-slate-600">{form.description}</p>}
+    {reviewing && form.long_description && <details className="text-sm">
+      <summary className="cursor-pointer font-semibold">Descripción detallada</summary>
+      <p className="whitespace-pre-wrap">{form.long_description}</p>
+    </details>}
+    {options.enabled && <div className="text-sm">
+      <p>{options.sizes.join(' · ')}</p>
+      <p>{options.colors.map(c => c.name).join(' · ')}</p>
+      <p>{options.variants.filter(v => v.available).length} de {options.variants.length} disponibles</p>
+    </div>}
+    <small>{form.available && (!options.enabled || options.variants.some(v => v.available)) ? 'Disponible' : 'Agotado'} · {options.photos.length} {options.photos.length === 1 ? 'foto' : 'fotos'}</small>
+    {reviewing && options.photos.length > 1 && <div className="grid grid-cols-5 gap-2">
+      {options.photos.map((item,i) => <div key={i}><Preview photo={item}/><small>{i ? item.color : 'Portada'}</small></div>)}
+    </div>}
+  </section>
+  const actions = <div className="pw-actions">
+    {guided && step > 0 ? <button className="pw-btn" type="button" disabled={saving} onClick={() => navigate(step-1)}>Atrás</button>
+      : <button className="pw-btn" type="button" onClick={onCancel}>Cancelar</button>}
+    <button className="pw-btn pw-primary" disabled={saving} type="submit">
+      {saving ? <Loader2 className="animate-spin" size={16}/> : !next && <Save size={16}/>}
+      {next ? 'Continuar' : reviewing ? 'Crear producto' : 'Guardar'}
+    </button>
+  </div>
+  const messages = (notice || warning) && <div ref={warningRef} aria-live="polite">
+    {notice && <NoticeBanner notice={notice}/>}
+    {warning && <p role="alert" className="my-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{warning}</p>}
+  </div>
+  const close = <IconButton label="Cerrar formulario" onClick={onCancel}><X size={17}/></IconButton>
+  if (quick && editingProduct) return (
+    <dialog ref={dialog} aria-labelledby="quick-title" className="pw-dialog"
+      onCancel={e => { e.preventDefault(); if (!saving) onCancel() }}>
+      <form onSubmit={onSubmit}>
+        <fieldset disabled={saving}>
+          <div className="pw-bar"><h3 id="quick-title">Ajuste rápido</h3>{close}</div>
+          {messages}
+          <div className="pw-bar">
+            <div className="flex min-w-0 items-center gap-2"><ProductImage product={editingProduct}/><strong>{form.name}</strong></div>
+            {availability}
+          </div>
+          {pricing}
+          {options.enabled && <section className="min-w-0 rounded-xl bg-slate-50 p-3">
+            <h4>Disponibilidad · {options.variants.filter(v => v.available).length}/{options.variants.length}</h4>
+            <AvailabilityMatrix draft={options} change={changeOptions}/>
+            {!form.available && <small>El producto completo está agotado. Se conservará la disponibilidad de cada combinación.</small>}
+          </section>}
+          <button type="button" className="text-sm font-medium text-indigo-700" onClick={expand}>Abrir editor completo →</button>
+          {actions}
+        </fieldset>
+      </form>
+    </dialog>
   )
+  return <form ref={formElement} className={guided ? 'pw-form pw-guided' : 'pw-form'}
+    onSubmit={event => {
+      if (!next) return onSubmit(event)
+      event.preventDefault()
+      navigate(step+1)
+    }}>
+    <fieldset disabled={saving && !preparingImage} onChange={() => setWarning('')}>
+      <div className="pw-bar pw-heading">
+        <div className="flex items-center gap-3">{close}<h3>{isEditing ? 'Editar producto' : 'Nuevo producto'}</h3></div>
+        {guided ? <button type="button" className="pw-btn" onClick={() => { setWarning(''); setCompact(true) }}>Ver todo</button> : actions}
+      </div>
+      {messages}
+      {guided ? <>
+        <div className="pw-steps">
+          {steps.map((name,i) => <button key={name} type="button" aria-current={step===i?'step':undefined}
+            disabled={saving} onClick={() => navigate(i)}>{i+1}. {name}</button>)}
+        </div>
+        {current==='Datos' && <>{basic}{descriptions}</>}
+        {current==='Opciones' && variants}
+        {current==='Fotos' && gallery}
+        {reviewing && preview}
+        {actions}
+      </> : <div className="pw-layout" data-variants={variantsEnabled}>
+        <div className="pw-stack">{basic}{gallery}{variantsEnabled && descriptions}</div>
+        <div className="pw-stack">{preview}{variantsEnabled ? variants : descriptions}</div>
+      </div>}
+    </fieldset>
+  </form>
 }
 
 function DescriptionField({ field, value, setForm }: {
@@ -1037,92 +1120,37 @@ function DiscountFields({
   form: FormState
   setForm: Dispatch<SetStateAction<FormState>>
 }) {
-  const price = Number(form.price)
-  const discountPrice = Number(form.discount_price)
-  const canPreview =
-    form.discount_active &&
-    Number.isFinite(price) &&
-    price > 0 &&
-    Number.isFinite(discountPrice) &&
-    discountPrice > 0 &&
-    discountPrice < price
-
-  return (
-    <div className="rounded-md border border-slate-200 bg-slate-50 p-3 lg:col-span-2">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div>
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
-            <Tag aria-hidden="true" size={16} />
-            Oferta del producto
-          </div>
-          <p className="mt-1 text-xs text-slate-500">
-            El precio original se conserva; el precio final se calcula con la
-            promocion activa.
-          </p>
-        </div>
-        <Toggle
-          checked={form.discount_active}
-          label={form.discount_active ? 'Oferta activa' : 'Sin oferta'}
-          onChange={(discountActive) =>
-            setForm((current) => ({
-              ...current,
-              discount_active: discountActive,
-            }))
-          }
-        />
-      </div>
-
-      <div className="mt-3 grid gap-3 md:grid-cols-[220px_1fr]">
-        <Field label="Precio promocional" htmlFor="product-discount-price">
-          <input
-            className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm outline-none transition focus:border-slate-900 focus:ring-2 focus:ring-slate-200 disabled:bg-slate-100 disabled:text-slate-500"
-            disabled={!form.discount_active}
-            id="product-discount-price"
-            min="0"
-            onChange={(event) =>
-              setForm((current) => ({
-                ...current,
-                discount_price: event.target.value,
-              }))
-            }
-            placeholder="99.90"
-            step="0.01"
-            type="number"
-            value={form.discount_price}
-          />
-        </Field>
-
-        <div className="rounded-md border border-slate-200 bg-white px-3 py-2">
-          <p className="text-xs font-medium uppercase text-slate-500">
-            Vista previa
-          </p>
-          {canPreview ? (
-            <div className="mt-1 flex flex-wrap items-center gap-2">
-              <span className="text-sm text-slate-400 line-through">
-                {currencyFormatter.format(price)}
-              </span>
-              <span className="text-lg font-semibold text-slate-950">
-                {currencyFormatter.format(discountPrice)}
-              </span>
-              <StatusPill
-                tone="rose"
-                text={`-${getDiscountPercent(price, discountPrice)}%`}
-              />
-            </div>
-          ) : (
-            <p className="mt-1 text-sm text-slate-500">
-              {form.discount_active
-                ? 'Ingresa un precio mayor que cero y menor al precio original.'
-                : 'Se usara el precio original.'}
-            </p>
-          )}
-        </div>
-      </div>
+  return <>
+    <Field label="Precio promocional" htmlFor="product-discount-price">
+      <input id="product-discount-price" placeholder="Sin oferta" className="w-full rounded-md border border-slate-300 px-3 py-2"
+        type="number" min="0" step="0.01" value={form.discount_price}
+        onChange={event => {
+          const value = event.target.value
+          setForm(current => ({ ...current, discount_price: value, discount_active: !!value }))
+        }}/>
+    </Field>
+    <div className="pw-bar col-span-full rounded-lg bg-slate-50 p-2">
+      <Toggle label={form.discount_active ? 'Oferta activa' : 'Sin oferta'} checked={form.discount_active}
+        onChange={discount_active => setForm(current => ({ ...current, discount_active }))}/>
+      <PricePreview form={form}/>
     </div>
-  )
+  </>
+}
+
+function PricePreview({ form }: { form: FormState }) {
+  const price = Number(form.price)
+  const promo = Number(form.discount_price)
+  if (!form.price || !Number.isFinite(price) || price < 0) return <small>Ingresa el precio</small>
+  if (form.discount_active && !(promo > 0 && promo < price)) return <small>Revisa el precio promocional</small>
+  return <div className="flex flex-wrap items-center gap-2">
+    {form.discount_active && <s className="text-xs text-slate-500">{currencyFormatter.format(price)}</s>}
+    <strong>{currencyFormatter.format(form.discount_active ? promo : price)}</strong>
+    {form.discount_active && <StatusPill tone="rose" text={`-${getDiscountPercent(price,promo)}%`}/>}
+  </div>
 }
 
 function ProductTable({
+  variantsEnabled, onQuick,
   actionProductId,
   categories,
   products,
@@ -1133,7 +1161,9 @@ function ProductTable({
 }: {
   actionProductId: Product['id'] | null
   categories: Category[]
-  products: Product[]
+  products: CatalogProduct[]
+  variantsEnabled: boolean
+  onQuick: (product: Product) => void
   onAvailabilityChange: (product: Product) => void
   onEdit: (product: Product) => void
   onDelete: (product: Product) => void
@@ -1144,76 +1174,45 @@ function ProductTable({
   )
 
   return (
-    <div className="overflow-x-auto">
-      <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
-        <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-500">
-          <tr>
-            <th className="px-4 py-3">Producto</th>
-            <th className="px-4 py-3">Categoria</th>
-            <th className="px-4 py-3">Precio</th>
-            <th className="px-4 py-3">Calificacion</th>
-            <th className="px-4 py-3">Disponibilidad</th>
-            <th className="px-4 py-3 text-right">Acciones</th>
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-slate-100 bg-white">
-          {products.map((product) => (
-            <tr key={product.id}>
-              <td className="max-w-md px-4 py-4">
-                <div className="flex items-center gap-3">
-                  <ProductImage product={product} />
-                  <div>
-                    <p className="font-medium text-slate-950">{product.name}</p>
-                    <p className="mt-1 line-clamp-2 text-sm text-slate-500">
-                      {product.description || 'Sin descripcion'}
-                    </p>
-                  </div>
-                </div>
-              </td>
-              <td className="px-4 py-4">
-                <CategoryLabel category={categoryById.get(product.category_id ?? '')} />
-              </td>
-              <td className="whitespace-nowrap px-4 py-4">
-                <ProductPrice product={product} />
-              </td>
-              <td className="px-4 py-4">
-                <RatingStars value={product.visual_rating} />
-              </td>
-              <td className="px-4 py-4">
-                <StatusPill
-                  tone={product.available ? 'green' : 'amber'}
-                  text={product.available ? 'Disponible' : 'Agotado'}
-                />
-              </td>
-              <td className="px-4 py-4">
-                <div className="flex justify-end gap-2">
-                  <IconButton
-                    label="Editar producto"
-                    disabled={deletionDisabled}
-                    onClick={() => onEdit(product)}
-                  >
-                    <Pencil aria-hidden="true" size={16} />
-                  </IconButton>
-                  <IconButton
-                    label={
-                      product.available
-                        ? 'Marcar como agotado'
-                        : 'Marcar como disponible'
-                    }
-                    loading={actionProductId === product.id}
-                    onClick={() => onAvailabilityChange(product)}
-                  >
-                    <CheckCircle2 aria-hidden="true" size={16} />
-                  </IconButton>
-                  <IconButton label="Eliminar producto" disabled={deletionDisabled} onClick={() => onDelete(product)}>
-                    <Trash2 aria-hidden="true" size={16} />
-                  </IconButton>
-                </div>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div>
+      <div className="pw-row pw-columns">
+        <span>Producto</span><span>Precio</span><span>{variantsEnabled ? 'Variantes' : 'Calificación'}</span>
+        <span>Estado</span><span className="text-right">Acciones</span>
+      </div>
+      {products.map(product => {
+        const rows = Array.isArray(product.product_variants) ? product.product_variants : undefined
+        return <article className="pw-row" key={product.id}>
+          <div className="flex min-w-0 items-center gap-3">
+            <ProductImage product={product}/>
+            <div className="min-w-0">
+              <h4 className="font-semibold [overflow-wrap:anywhere]">{product.name}</h4>
+              <CategoryLabel category={categoryById.get(product.category_id ?? '')}/>
+            </div>
+          </div>
+          <div><ProductPrice product={product}/></div>
+          <div className="flex flex-wrap items-center gap-1 text-xs text-slate-600">
+            {variantsEnabled && rows ? rows.length ? <>
+              {[...new Set(rows.map(row => row.color_hex))].filter(hex => hex && /^#[0-9a-f]{6}$/i.test(hex)).slice(0,4)
+                .map(hex => <span key={hex} className="size-3.5 rounded-full border border-slate-200" style={{ backgroundColor: hex ?? undefined }}/>)}
+              {rows.filter(row => row.available).length}/{rows.length} disp.
+            </> : 'Sin variantes' : <RatingStars value={product.visual_rating}/>}
+          </div>
+          <div><StatusPill tone={product.available ? 'green' : 'amber'} text={product.available ? 'Disponible' : 'Agotado'}/></div>
+          <div className="pw-tools">
+            <button type="button" className="pw-btn" disabled={deletionDisabled} onClick={() => onQuick(product)}>
+              <SlidersHorizontal size={15}/>Ajuste rápido
+            </button>
+            <button type="button" aria-label="Editar producto" className="pw-btn" disabled={deletionDisabled} onClick={() => onEdit(product)}>
+              <Pencil size={15}/>Editar
+            </button>
+            <IconButton label={product.available ? 'Marcar como agotado' : 'Marcar como disponible'}
+              disabled={deletionDisabled} loading={actionProductId === product.id} onClick={() => onAvailabilityChange(product)}>
+              <CheckCircle2 size={16}/>
+            </IconButton>
+            <IconButton label="Eliminar producto" disabled={deletionDisabled} onClick={() => onDelete(product)}><Trash2 size={16}/></IconButton>
+          </div>
+        </article>
+      })}
     </div>
   )
 }
@@ -1270,7 +1269,7 @@ function RatingStars({ value }: { value: Product['visual_rating'] }) {
 
 function CategoryLabel({ category }: { category: Category | undefined }) {
   if (!category) {
-    return <span className="text-sm text-slate-500">Sin categoria</span>
+    return <span className="text-sm text-slate-500">Sin categoría</span>
   }
 
   return (
@@ -1318,15 +1317,6 @@ function Field({
   )
 }
 
-function Metric({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="rounded-lg border border-slate-200 bg-white p-4 shadow-sm">
-      <p className="text-sm font-medium text-slate-500">{label}</p>
-      <p className="mt-2 text-2xl font-semibold text-slate-950">{value}</p>
-    </div>
-  )
-}
-
 function NoticeBanner({ notice }: { notice: Notice }) {
   const isSuccess = notice.type === 'success'
 
@@ -1343,7 +1333,7 @@ function NoticeBanner({ notice }: { notice: Notice }) {
       ) : (
         <AlertCircle aria-hidden="true" size={18} />
       )}
-      <p>{notice.message}</p>
+      <p role={isSuccess ? 'status' : 'alert'}>{notice.message}</p>
     </div>
   )
 }

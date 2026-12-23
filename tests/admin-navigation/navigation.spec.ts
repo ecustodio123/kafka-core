@@ -147,6 +147,7 @@ test('store switch clears existing product form and scopes subsequent category r
   await expect(page.getByRole('button', { name: 'Nuevo producto', exact: true })).toBeVisible()
   await expect(page.locator('input[value="UNSAVED ALPHA"]')).toHaveCount(0)
   await page.getByRole('button', { name: 'Nuevo producto', exact: true }).click()
+  await page.getByRole('button', { name: 'Ver todo' }).click()
   await expect(page.getByText('Fotografías del producto')).toBeVisible()
   await expect(page.getByLabel('Este producto tiene tallas o colores')).toHaveCount(0)
   await page.getByRole('button', { name: 'Categorias', exact: true }).click()

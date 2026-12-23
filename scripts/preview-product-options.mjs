@@ -83,7 +83,11 @@ const demo = {
         if(table==='products'){
           if(req.method==='PATCH') Object.assign(item,body)
           if(req.headers.accept?.includes('vnd.pgrst.object')) return send(item)
-          return send(products.filter(p=>p.store_id===store && (!id||p.id===id)))
+          const rows=products.filter(p=>p.store_id===store && (!id||p.id===id))
+          if(url.searchParams.get('select')?.includes('product_variants(')) {
+            return send(rows.map(p=>({...p,product_variants:variants.filter(v=>v.store_id===store && v.product_id===p.id)})))
+          }
+          return send(rows)
         }
         if(table==='product_images') return send(images.filter(match).map(({id,position,color,image_path})=>({id,position,color,image_path})))
         if(table==='product_variants') return send(variants.filter(match).map(({id,size,color,color_hex,available})=>({id,size,color,color_hex,available})))

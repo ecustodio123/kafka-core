@@ -11,7 +11,7 @@ const icon = 'flex h-9 w-9 items-center justify-center rounded hover:bg-slate-10
 const palette = [
   ['Negro', '#161616'], ['Blanco', '#ffffff'], ['Azul', '#2563eb'], ['Rojo', '#dc2626'], ['Verde', '#15803d'], ['Rosa', '#f9a8d4'],
 ]
-function Preview({ photo }: { photo: Photo }) {
+export function Preview({ photo }: { photo: Photo }) {
   const element = useRef<HTMLImageElement>(null)
   const blob = photo.prepared?.blob
   useEffect(() => {
@@ -24,43 +24,56 @@ function Preview({ photo }: { photo: Photo }) {
     ref={element} src={blob ? undefined : getProductImageUrl(photo.path)} />
 }
 
-export function Gallery({ draft, change, add, busy }: Props & { add: (files: File[]) => void; busy: boolean }) {
+export function Gallery({ draft, change, add, busy, selected, select }: Props & {
+  add: (files: File[]) => void
+  busy: boolean
+  selected: number
+  select: (index: number) => void
+}) {
   const { photos } = draft
   const colors = photoColors(draft)
-  function move(from: number, to: number) {
+  const i = Math.max(0, Math.min(selected, photos.length - 1))
+  const photo = photos[i]
+  function move(to: number) {
     const next = [...photos]
-    next.splice(to, 0, ...next.splice(from, 1))
+    next.splice(to, 0, ...next.splice(i, 1))
     change({ ...draft, photos: next })
+    select(to)
   }
-  return <fieldset disabled={busy} className="min-w-0 space-y-2">
-    <legend className="flex w-full justify-between text-sm font-semibold text-slate-700">
-      Fotografías del producto <span className="text-xs font-normal tabular-nums">{photos.length}/5</span>
+  return <fieldset disabled={busy} className="min-w-0 space-y-3">
+    <legend className="flex w-full justify-between font-semibold">
+      Fotografías del producto <span className="text-sm font-normal text-slate-500">{photos.length}/5</span>
     </legend>
-    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
-      {photos.map((photo, i) => <div className="min-w-0 rounded-lg border border-slate-200 p-1.5" key={photo.prepared?.selectionId ?? photo.path}>
-        <Preview photo={photo} />
-        {i === 0 ? <p className="mt-1 rounded bg-slate-950 py-2 text-center text-xs font-medium text-white">Principal</p>
-          : <button type="button" className="mt-1 w-full rounded border border-slate-300 py-2 text-xs hover:bg-slate-50"
-            aria-label={`Usar foto ${i+1} como portada`} onClick={() => move(i, 0)}>Hacer principal</button>}
-        <div className="flex justify-between">
-          <button type="button" className={icon} disabled={!i} aria-label={`Mover foto ${i+1} antes`} onClick={() => move(i, i-1)}><ArrowLeft size={16}/></button>
-          <button type="button" className={icon} disabled={i===photos.length-1} aria-label={`Mover foto ${i+1} después`} onClick={() => move(i, i+1)}><ArrowRight size={16}/></button>
-          <button type="button" className={icon+' text-red-700'} aria-label={`Eliminar foto ${i+1}`}
-            onClick={() => change({ ...draft, photos: photos.filter((_, index) => index !== i) })}><X size={17}/></button>
-        </div>
-        {i > 0 && colors.length > 0 && <select className="w-full rounded border border-slate-300 py-2 text-xs"
-          aria-label={`Color de foto ${i+1}`} value={colors.find(c => normalize(c.name) === normalize(photo.color))?.name ?? ''}
-          onChange={event => change({ ...draft, photos: photos.map((p, index) => i === index ? { ...p, color: event.target.value || null } : p) })}>
-          <option value="">Todos los colores</option>
-          {colors.map(c => <option key={c.name}>{c.name}</option>)}
-        </select>}
-      </div>)}
-      {photos.length > 0 && photos.length < 5 && <label className="flex min-h-28 cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border border-dashed border-slate-300 text-sm text-slate-600 hover:bg-slate-50 focus-within:ring-2">
-        <ImagePlus size={20}/>Agregar
+    <div className="grid grid-cols-5 gap-1.5">
+      {photos.map((item, index) => <button type="button" key={item.prepared?.selectionId ?? item.path}
+        className="relative overflow-hidden rounded-lg border border-slate-200 aria-pressed:ring-2 aria-pressed:ring-indigo-600"
+        aria-pressed={index === i} aria-label={'Foto '+(index+1)} onClick={() => select(index)}>
+        <Preview photo={item}/>
+        {index === 0 && <span className="absolute inset-x-0 bottom-0 bg-slate-950/85 text-[10px] text-white">Portada</span>}
+      </button>)}
+      {photos.length > 0 && photos.length < 5 && <label className="flex aspect-square cursor-pointer items-center justify-center rounded-lg border border-dashed border-slate-400 focus-within:ring-2" title="Agregar fotografías">
+        <ImagePlus size={20}/>
         <input className="sr-only" type="file" multiple accept="image/png,image/jpeg,image/webp" aria-label="Agregar fotografías"
           onChange={e => { const files = Array.from(e.target.files ?? []); e.target.value = ''; if (files.length) add(files) }} />
       </label>}
     </div>
+    {photo && <div className="flex flex-wrap items-center gap-1 text-sm">
+      {i > 0 && <button type="button" className={button} aria-label={`Usar foto ${i+1} como portada`} onClick={() => move(0)}>Hacer portada</button>}
+      {i > 0 && colors.length > 0 && <select className={input+' max-w-full'} aria-label={'Color de foto '+(i+1)}
+        value={colors.find(c => normalize(c.name) === normalize(photo.color))?.name ?? ''}
+        onChange={event => change({ ...draft, photos: photos.map((p, index) => i === index ? { ...p, color: event.target.value || null } : p) })}>
+        <option value="">Todos los colores</option>
+        {colors.map(c => <option key={c.name}>{c.name}</option>)}
+      </select>}
+      <div className="ml-auto flex">
+        {photos.length > 1 && <>
+          <button type="button" className={icon} disabled={!i} aria-label={`Mover foto ${i+1} antes`} onClick={() => move(i-1)}><ArrowLeft size={16}/></button>
+          <button type="button" className={icon} disabled={i===photos.length-1} aria-label={`Mover foto ${i+1} después`} onClick={() => move(i+1)}><ArrowRight size={16}/></button>
+        </>}
+        <button type="button" className={icon+' text-red-700'} aria-label={`Eliminar foto ${i+1}`}
+          onClick={() => { select(0); change({ ...draft, photos: photos.filter((_, index) => index !== i) }) }}><X size={17}/></button>
+      </div>
+    </div>}
   </fieldset>
 }
 
@@ -106,13 +119,14 @@ export function VariantFields({ draft, change }: Props) {
       setError(''); resetColor()
     } else if (update(sizes, [...colors, { name, hex }])) resetColor()
   }
-  const selected = ' bg-slate-900 text-white hover:bg-slate-800'
-  return <div className="min-w-0 space-y-3 lg:col-span-2">
+  const selected = ' bg-indigo-50 border-indigo-400 text-indigo-800 hover:bg-indigo-100'
+  return <div className="min-w-0 space-y-3">
     <Toggle label="Este producto tiene tallas o colores" checked={draft.enabled} onChange={enabled => change({ ...draft, enabled })}/>
-    {draft.enabled && <div className="space-y-4 rounded-md border border-slate-200 p-3 text-sm">
+    {draft.enabled && <div className="space-y-4 text-sm">
       <div className="space-y-2">
         <p className="font-semibold">Tallas <span className="font-normal text-slate-500">(opcional)</span></p>
         <div className="flex flex-wrap gap-2">
+          {!sizes.length && <button type="button" className={button} onClick={() => update(['S','M','L'], colors)}>Usar S, M, L</button>}
           {[...common, ...sizes.filter(s => !common.includes(s.toUpperCase()))].map(s => {
             const active = sizes.some(v => normalize(v) === normalize(s))
             return <button key={s} type="button" aria-pressed={active} className={button+' max-w-full break-all'+(active ? selected : '')}
@@ -128,7 +142,7 @@ export function VariantFields({ draft, change }: Props) {
       <div className="space-y-2">
         <p className="font-semibold">Colores <span className="font-normal text-slate-500">(opcional)</span></p>
         <div className="flex flex-wrap gap-2">
-          {colors.map(c => <div key={c.name} className="flex max-w-full items-center gap-1 rounded-md border border-slate-400 pl-2">
+          {colors.map(c => <div key={c.name} className="flex max-w-full items-center gap-1 rounded-md border border-indigo-400 bg-indigo-50 pl-2 text-indigo-900">
             <Dot hex={c.hex}/><span className="break-all">{c.name}</span>
             <button type="button" className={icon} aria-label={'Editar color '+c.name} onClick={() => { setEditing(c.name); setColor(c.name); setHex(c.hex ?? '#475569') }}><Pencil size={14}/></button>
             <button type="button" className={icon} aria-label={'Quitar color '+c.name} onClick={() => {
@@ -153,13 +167,39 @@ export function VariantFields({ draft, change }: Props) {
         {!!variants.length && <button type="button" className={button} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
           {expanded ? 'Ocultar disponibilidad' : 'Configurar disponibilidad'}</button>}
       </div>
-      {expanded && <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {variants.map((row,i) => <label key={i} className="flex min-w-0 items-center gap-2 rounded border border-slate-200 p-2.5">
-          <input type="checkbox" className="h-4 w-4 shrink-0 accent-slate-950" checked={row.available}
-            onChange={() => change({ ...draft, variants: variants.map(v => v === row ? { ...v, available: !v.available } : v) })}/>
-          {row.color && <Dot hex={row.color_hex}/>}<span className="break-all">{[row.size,row.color].filter(Boolean).join(' / ')}</span>
-        </label>)}
-      </div>}
+      {expanded && <AvailabilityMatrix draft={draft} change={change}/>}
     </div>}
+  </div>
+}
+
+export function AvailabilityMatrix({ draft, change }: Props) {
+  const { variants, sizes, colors } = draft
+  const columns = sizes.length ? sizes : [null]
+  const rows = colors.length ? colors : [null]
+  return <div className="min-w-0 space-y-2 text-sm">
+    <div className="overflow-auto">
+      <table className="w-full border-separate border-spacing-1 text-center">
+        <thead><tr><th className="text-left">{colors.length ? 'Color' : 'Talla'}</th>
+          {columns.map(size => <th key={size} className="min-w-11 break-all">{size ?? 'Disponible'}</th>)}
+        </tr></thead>
+        <tbody>{rows.map(color => <tr key={color?.name ?? ''}>
+          <th scope="row" className="text-left font-medium"><span className="flex items-center gap-1 break-all">
+            {color && <Dot hex={color.hex}/>}{color?.name ?? 'General'}</span></th>
+          {columns.map(size => {
+            const row = variants.find(v => normalize(v.size) === normalize(size) && normalize(v.color) === normalize(color?.name ?? null))
+            return <td key={size}>{row ? <label className="relative block cursor-pointer">
+              <input type="checkbox" className="peer absolute inset-0 h-full w-full cursor-pointer opacity-0" checked={row.available}
+                aria-label={[row.size,row.color].filter(Boolean).join(' / ')}
+                onChange={() => change({ ...draft, variants: variants.map(v => v === row ? { ...v, available: !v.available } : v) })}/>
+              <span aria-hidden className="block rounded-md bg-slate-100 py-2.5 font-bold text-slate-500 peer-checked:bg-emerald-100 peer-checked:text-emerald-800 peer-focus-visible:ring-2">{row.available ? '✓' : '−'}</span>
+            </label> : 'N/A'}</td>
+          })}
+        </tr>)}</tbody>
+      </table>
+    </div>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span className="text-xs text-slate-600">✓ Disponible · − Agotado</span>
+      <button type="button" className={button} onClick={() => change({ ...draft, variants: variants.map(v => ({ ...v, available: true })) })}>Habilitar todas</button>
+    </div>
   </div>
 }
