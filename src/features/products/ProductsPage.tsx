@@ -467,7 +467,8 @@ function ProductsEditor({ store, userId, variantsEnabled = false, diagnostics }:
         .every((key) => parsedInput.value[key] === baseline[key])
       phase = 'product'
       let savedProduct = sameConfirmedInput ? editingProduct : editingProduct
-        ? await updateProduct(store.id, editingProduct.id, parsedInput.value, baseline)
+        ? await updateProduct(store.id, editingProduct.id, parsedInput.value,
+            baseline ?? { available: editingProduct.available })
         : await creation.create(parsedInput.value)
       if (!sameConfirmedInput) {
         confirmedSave.current = {
@@ -1197,7 +1198,10 @@ function ProductTable({
               {rows.filter(row => row.available).length}/{rows.length} disp.
             </> : 'Sin variantes' : <RatingStars value={product.visual_rating}/>}
           </div>
-          <div><StatusPill tone={product.available ? 'green' : 'amber'} text={product.available ? 'Disponible' : 'Agotado'}/></div>
+          <div className="flex flex-col items-start gap-1">
+            <StatusPill tone={product.available ? 'green' : 'amber'} text={product.available ? 'Disponible' : 'Agotado'}/>
+            {product.active === false && <span className="text-xs text-slate-600">Sin publicar</span>}
+          </div>
           <div className="pw-tools">
             <button type="button" className="pw-btn" disabled={deletionDisabled} onClick={() => onQuick(product)}>
               <SlidersHorizontal size={15}/>Ajuste rápido

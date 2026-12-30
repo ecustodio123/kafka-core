@@ -59,7 +59,7 @@ export async function updateProduct(
   storeId: Store['id'],
   productId: Product['id'],
   input: ProductFormInput,
-  baseline: ProductFormInput | null,
+  baseline: Partial<ProductFormInput> & Pick<ProductFormInput, 'available'>,
 ): Promise<Product> {
   const payload: ProductUpdate = {
     name: input.name,
@@ -74,25 +74,11 @@ export async function updateProduct(
   }
 
   // Keep display defaults (e.g. NULL rating shown as 5) out of unrelated edits.
-  if (baseline) {
-    for (const key of ['name', 'description', 'long_description', 'price', 'discount_active', 'discount_price', 'visual_rating', 'category_id', 'available'] as const) {
-      if (input[key] === baseline[key]) delete payload[key]
-    }
+  for (const key of Object.keys(payload) as (keyof ProductFormInput)[]) {
+    if (input[key] === baseline[key]) delete payload[key]
   }
 
-  const { data, error } = await getSupabaseClient()
-    .from('products')
-    .update(payload)
-    .eq('id', productId)
-    .eq('store_id', storeId)
-    .select(PRODUCT_COLUMNS)
-    .single()
-
-  if (error) {
-    throw new Error(error.message)
-  }
-
-  return data
+  return updateProductFields(storeId, productId, payload)
 }
 
 export async function setProductAvailability(
@@ -100,7 +86,7 @@ export async function setProductAvailability(
   productId: Product['id'],
   available: boolean,
 ): Promise<Product> {
-  return updateProductField(storeId, productId, { available })
+  return updateProductFields(storeId, productId, { available })
 }
 
 export async function setProductImagePath(
@@ -132,14 +118,16 @@ export async function getProduct(storeId: number, productId: number): Promise<Pr
   return data
 }
 
-async function updateProductField(
+async function updateProductFields(
   storeId: Store['id'],
   productId: Product['id'],
   payload: ProductUpdate,
 ): Promise<Product> {
+  // Only an explicit restock publishes. Selling out must not overwrite publication.
+  const changes = payload.available === true ? { ...payload, active: true } : payload
   const { data, error } = await getSupabaseClient()
     .from('products')
-    .update(payload)
+    .update(changes)
     .eq('id', productId)
     .eq('store_id', storeId)
     .select(PRODUCT_COLUMNS)

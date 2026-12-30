@@ -1510,3 +1510,61 @@ test('guided photos remain selected across review and save only once', async ({ 
   expect(f.calls.create).toBe(1)
   expect(f.calls.upload).toBe(1)
 })
+
+for (const action of ['Listado', 'Ajuste rápido', 'Editar producto'] as const) {
+  for (const active of [false, true]) {
+    test(`publication and availability: ${action}, initially active=${active}`, async ({ page }) => {
+      const f = await harness(page, { active, available: true }, 2)
+      const row = page.getByRole('article').filter({ has: page.getByText('LOCAL PRODUCT', { exact: true }) })
+      const writes: unknown[] = []
+      page.on('request', request => {
+        if (request.method() !== 'PATCH') return
+        const url = new URL(request.url())
+        writes.push([url.pathname, url.searchParams.get('store_id'), url.searchParams.get('id'), request.postDataJSON()])
+      })
+      const change = async (available: boolean) => {
+        const label = available ? 'Marcar como disponible' : 'Marcar como agotado'
+        await row.getByRole('button', { name: action === 'Listado' ? label : action, exact: true }).click()
+        if (action !== 'Listado') {
+          await page.getByRole('checkbox', { name: available ? 'Agotado' : 'Disponible', exact: true }).click()
+          await page.getByRole('button', { name: 'Guardar', exact: true }).click()
+        }
+        await expect(row.getByText(available ? 'Disponible' : 'Agotado', { exact: true })).toBeVisible()
+      }
+      await change(false)
+      expect(f.db.product.active).toBe(active)
+      await expect(row.getByText('Sin publicar')).toHaveCount(active ? 0 : 1)
+      await expect(page.getByText(/2 productos · 1 disponibles/)).toBeVisible()
+      await change(true)
+      await expect(row.getByText('Sin publicar')).toHaveCount(0)
+      expect(writes).toEqual([
+        ['/rest/v1/products', 'eq.1', 'eq.7', { available: false }],
+        ['/rest/v1/products', 'eq.1', 'eq.7', { available: true, active: true }],
+      ])
+      expect(f.db.product).toMatchObject({ available: true, active: true })
+      await expect(page.getByText(/2 productos · 2 disponibles/)).toBeVisible()
+      expect(f.calls.create + f.calls.upload + f.calls.link + f.calls.remove + f.calls.external).toBe(0)
+    })
+  }
+}
+
+test('publication and availability: unrelated edits never publish a hidden product', async ({ page }) => {
+  const f = await harness(page, { active: false, available: true })
+  await page.getByRole('button', { name: 'Ajuste rápido' }).click()
+  await page.locator('#product-price').fill('32')
+  const patch = page.waitForRequest(r => r.method() === 'PATCH')
+  await page.getByRole('button', { name: 'Guardar', exact: true }).click()
+  expect((await patch).postDataJSON()).toEqual({ price: 32 })
+  await expect(page.getByText('Producto actualizado correctamente.')).toBeVisible()
+  expect(f.db.product.active).toBe(false)
+  await expect(page.getByText('Sin publicar')).toBeVisible()
+})
+
+test('publication and availability: failed update leaves the catalog unchanged', async ({ page }) => {
+  const f = await harness(page, { available: false, active: false })
+  f.behavior.failMetadata = 1
+  await page.getByRole('button', { name: 'Marcar como disponible' }).click()
+  await expect(page.getByText(/LOCAL metadata failure/)).toBeVisible()
+  await expect(page.getByRole('article').getByText('Agotado')).toBeVisible()
+  expect(f.db.product).toMatchObject({ available: false, active: false })
+})
